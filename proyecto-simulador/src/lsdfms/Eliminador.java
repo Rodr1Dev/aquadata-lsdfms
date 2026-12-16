@@ -2,42 +2,133 @@ package lsdfms;
 
 import java.io.IOException;
 import java.io.RandomAccessFile;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Eliminacion LOGICA: solo cambia el byte "marca" del registro (0 -> 1).
+ * Eliminacion LOGICA en AquaData: solo cambia el byte "marca" del registro (0 -> 1).
  * El registro sigue ocupando espacio hasta que se ejecute PACK().
  *
- *  - eliminarPorId / eliminarPorPid: usan el indice y acceso directo.
- *  - purgar: eliminacion masiva en paralelo segun una regla del negocio
- *    (procesos con cierto estado final, o de cierto usuario), junto con
- *    todos sus turnos y eventos.
+ *  - eliminarPorId / eliminarPorEstacion: usan el indice y acceso directo.
+ *  - purgar: eliminacion masiva en paralelo segun un criterio de dominio
+ *    (parametro, estacion, nivel de alerta o fecha anterior a retencion).
  */
 final class Eliminador {
     private Eliminador() {}
 
+    static final class Criterio {
+        enum Tipo { PARAMETRO, ESTACION, NIVEL, ANTES }
+
+        final Tipo tipo;
+        final long valor;
+        final String etiqueta;
+
+        private Criterio(Tipo tipo, long valor, String etiqueta) {
+            this.tipo = tipo;
+            this.valor = valor;
+            this.etiqueta = etiqueta;
+        }
+
+        static Criterio crear(String tipo, String valorTexto) {
+            if (tipo == null || valorTexto == null) throw new IllegalArgumentException("Criterio incompleto");
+            String t = tipo.trim().toLowerCase();
+            try {
+                switch (t) {
+                    case "parametro": {
+                        int p = Integer.parseInt(valorTexto.trim());
+                        if (p < 1 || p > 11) throw new IllegalArgumentException("Parametro fuera de rango (1..11)");
+                        return new Criterio(Tipo.PARAMETRO, p, "parametro=" + p + " (" + Dominio.nombreParametro(p) + ")");
+                    }
+                    case "estacion": {
+                        long e = Long.parseLong(valorTexto.trim());
+                        return new Criterio(Tipo.ESTACION, e, "estacion=" + e + " (" + Dominio.nombreEstacion((int) e) + ")");
+                    }
+                    case "nivel": {
+                        int n = Integer.parseInt(valorTexto.trim());
+                        if (n < 0 || n > 3) throw new IllegalArgumentException("Nivel fuera de rango (0..3)");
+                        return new Criterio(Tipo.NIVEL, n, "nivel=" + n + " (" + Dominio.nombreNivel(n) + ")");
+                    }
+                    case "antes": {
+                        long ms = Fechas.parseInstante(valorTexto);
+                        return new Criterio(Tipo.ANTES, ms, "anteriores a " + Fechas.formatear(ms));
+                    }
+                    default:
+                        throw new IllegalArgumentException("Criterio desconocido: " + tipo
+                                + " (use parametro, estacion, nivel o antes)");
+                }
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("Valor invalido para criterio " + t + ": " + valorTexto);
+            }
+        }
+
+        boolean coincide(byte[] b, int p) {
+            switch (tipo) {
+                case PARAMETRO:
+                    return Bytes.getInt(b, p + Formato.OFF_PARAMETRO) == valor;
+                case ESTACION:
+                    return Bytes.getLong(b, p + Formato.OFF_ESTACION) == valor;
+                case NIVEL: {
+                    byte t = b[p + Formato.OFF_TIPO];
+                    return (t == Formato.TIPO_MEDICION || t == Formato.TIPO_ALERTA)
+                            && Registro.nivelDe(b, p) == valor;
+                }
+                case ANTES:
+                    return Bytes.getLong(b, p + Formato.OFF_TS) < valor;
+                default:
+                    return false;
+            }
+        }
+
+        String descripcion() {
+            return etiqueta;
+        }
+    }
+
+    static final class Resultado {
+        long marcados;
+        long bytes;
+        int archivosAfectados;
+        String criterio;
+    }
+
     /** Marca los registros de las ubicaciones dadas. Devuelve cuantos se marcaron. */
     private static int marcar(Path dir, ListaLong ubicaciones) throws IOException {
+        if (ubicaciones.n == 0) return 0;
+        ubicaciones.ordenar(); // ordena por archivo (bits altos) y luego por offset
         int marcados = 0;
-        for (int i = 0; i < ubicaciones.n; i++) {
-            long u = ubicaciones.datos[i];
-            Path ruta = Metadata.rutaDatos(dir, Formato.archivoDe(u));
+        int i = 0;
+        while (i < ubicaciones.n) {
+            int num = Formato.archivoDe(ubicaciones.datos[i]);
+            Path ruta = Metadata.rutaDatos(dir, num);
+            long marcadosArchivo = 0, bytesArchivo = 0;
             try (RandomAccessFile raf = new RandomAccessFile(ruta.toFile(), "rw")) {
-                long off = Formato.offsetDe(u);
-                raf.seek(off);
-                int len = raf.readInt();
-                raf.seek(off + Formato.OFF_MARCA);
-                if (raf.read() == Formato.ELIMINADO) continue;
-                raf.seek(off + Formato.OFF_MARCA);
-                raf.write(Formato.ELIMINADO);
-                CabeceraArchivo cab = CabeceraArchivo.leer(raf);
-                cab.eliminados++;
-                cab.bytesEliminados += len;
-                cab.escribir(raf);
-                marcados++;
+                while (i < ubicaciones.n && Formato.archivoDe(ubicaciones.datos[i]) == num) {
+                    long u = ubicaciones.datos[i++];
+                    long off = Formato.offsetDe(u);
+                    if (off < Formato.TAM_CABECERA || off + Formato.OFF_CARGA > raf.length()) {
+                        throw new IOException("Referencia fuera de rango en " + Metadata.nombreDatos(num) + " offset " + off);
+                    }
+                    raf.seek(off);
+                    int len = raf.readInt();
+                    if (len < Formato.OFF_CARGA || len > Formato.MAX_REGISTRO || off + len > raf.length()) {
+                        throw new IOException("La referencia no apunta a un registro valido en " + Metadata.nombreDatos(num)
+                                + " offset " + off);
+                    }
+                    raf.seek(off + Formato.OFF_MARCA);
+                    if (raf.read() == Formato.ELIMINADO) continue;
+                    raf.seek(off + Formato.OFF_MARCA);
+                    raf.write(Formato.ELIMINADO);
+                    marcados++;
+                    marcadosArchivo++;
+                    bytesArchivo += len;
+                }
+                if (marcadosArchivo > 0) {
+                    CabeceraArchivo cab = CabeceraArchivo.leer(raf);
+                    cab.eliminados += marcadosArchivo;
+                    cab.bytesEliminados += bytesArchivo;
+                    cab.escribir(raf);
+                }
             }
         }
         if (marcados > 0) Metadata.actualizar(dir, 0, "ELIMINAR");
@@ -53,64 +144,29 @@ final class Eliminador {
         return marcar(dir, u);
     }
 
-    static int eliminarPorPid(Path dir, long pid) throws IOException {
+    static int eliminarPorEstacion(Path dir, long estacion) throws IOException {
         ListaLong u;
-        try (Indice idx = Indice.abrir(dir, Formato.CAMPO_PID)) {
-            u = idx.buscarTodos(pid);
+        try (Indice idx = Indice.abrir(dir, Formato.CAMPO_ESTACION)) {
+            u = idx.buscarTodos(estacion);
         }
         return marcar(dir, u);
     }
 
     /**
-     * Purga paralela. Exactamente uno de los criterios debe venir:
-     * estado (>= 0) o usuario (!= null).
-     *
-     * Pasada 1 (paralela): cada hilo recorre un archivo y junta los pid de
-     *   los registros PROCESO que cumplen el criterio.
-     * Pasada 2 (paralela): cada hilo recorre un archivo y marca todo registro
-     *   cuyo pid este en el conjunto (busqueda binaria en un arreglo ordenado).
+     * Purga paralela por criterio de dominio. Una tarea por archivo:
+     * recorre secuencialmente el archivo con LectorSecuencial en modo rw y marca
+     * en el buffer los registros activos que cumplen el criterio (se regraban en
+     * su misma posicion); al final actualiza la cabecera local.
      */
-    static long[] purgar(Path dir, int hilos, int estado, String usuario, boolean detalle) throws Exception {
+    static Resultado purgar(Path dir, int hilos, Criterio criterio, boolean detalle) throws Exception {
         Metadata.Catalogo cat = Metadata.leer(dir);
-        final byte[] usuarioBytes = usuario == null ? null : usuario.getBytes(StandardCharsets.UTF_8);
-        final ListaLong pids = new ListaLong();
-
-        List<PoolHilos.Tarea> pasada1 = new ArrayList<>();
+        final Resultado res = new Resultado();
+        res.criterio = criterio.descripcion();
+        long t0 = System.nanoTime();
+        List<PoolHilos.Tarea> tareas = new ArrayList<>();
         for (Metadata.InfoArchivo a : cat.archivos) {
             final int num = a.num;
-            pasada1.add(() -> {
-                Path ruta = Metadata.rutaDatos(dir, num);
-                CabeceraArchivo cab = CabeceraArchivo.leer(ruta);
-                ListaLong propios = new ListaLong();
-                try (LectorSecuencial in = new LectorSecuencial(ruta, "r", cab.finDatos)) {
-                    byte[] b = in.buf;
-                    while (in.siguiente()) {
-                        int p = in.pos;
-                        if (b[p + Formato.OFF_TIPO] != Formato.TIPO_PROCESO) continue;
-                        if (b[p + Formato.OFF_MARCA] != Formato.ACTIVO) continue;
-                        boolean cumple = usuarioBytes != null
-                                ? Bytes.cadenaIgual(b, p + Formato.OFF_P_USUARIO, usuarioBytes)
-                                : b[p + Formato.OFF_P_ESTADO] == estado;
-                        if (cumple) propios.agregar(Bytes.getLong(b, p + Formato.OFF_PID));
-                    }
-                }
-                synchronized (pids) {
-                    pids.agregarTodos(propios);
-                }
-                if (detalle) {
-                    Consola.hilo("PURGA pasada 1  %s: %,d procesos a eliminar", Metadata.nombreDatos(num), propios.n);
-                }
-            });
-        }
-        PoolHilos.ejecutar("purga", hilos, pasada1);
-        pids.ordenar();
-
-        final long[] totales = new long[3]; // procesos, registros marcados, bytes marcados
-        totales[0] = pids.n;
-        List<PoolHilos.Tarea> pasada2 = new ArrayList<>();
-        for (Metadata.InfoArchivo a : cat.archivos) {
-            final int num = a.num;
-            pasada2.add(() -> {
+            tareas.add(() -> {
                 Path ruta = Metadata.rutaDatos(dir, num);
                 CabeceraArchivo cab = CabeceraArchivo.leer(ruta);
                 long marcados = 0, bytes = 0;
@@ -118,7 +174,8 @@ final class Eliminador {
                     byte[] b = in.buf;
                     while (in.siguiente()) {
                         if (b[in.pos + Formato.OFF_MARCA] != Formato.ACTIVO) continue;
-                        if (!pids.contiene(Bytes.getLong(b, in.pos + Formato.OFF_PID))) continue;
+                        Formato.validarComun(b, in.pos, in.len);
+                        if (!criterio.coincide(b, in.pos)) continue;
                         in.marcarActualEliminado();
                         marcados++;
                         bytes += in.len;
@@ -131,18 +188,22 @@ final class Eliminador {
                         cab.escribir(raf);
                     }
                 }
-                synchronized (totales) {
-                    totales[1] += marcados;
-                    totales[2] += bytes;
+                synchronized (res) {
+                    res.marcados += marcados;
+                    res.bytes += bytes;
+                    if (marcados > 0) res.archivosAfectados++;
                 }
                 if (detalle) {
-                    Consola.hilo("PURGA pasada 2  %s: %,d registros marcados (%s)", Metadata.nombreDatos(num),
+                    Consola.hilo("PURGA %s: %,d registros marcados (%s)", Metadata.nombreDatos(num),
                             marcados, Consola.mb(bytes));
                 }
             });
         }
-        PoolHilos.ejecutar("purga", hilos, pasada2);
+        PoolHilos.ejecutar("purga", hilos, tareas);
         Metadata.actualizar(dir, cat.archivos.size(), "PURGAR (" + hilos + " hilos)");
-        return totales;
+        Consola.log("PURGAR terminado: %,d registros marcados logicamente en %d archivo(s) (%s) en %,d ms [%s]",
+                res.marcados, res.archivosAfectados, Consola.mb(res.bytes), (System.nanoTime() - t0) / 1_000_000,
+                criterio.descripcion());
+        return res;
     }
 }

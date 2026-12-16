@@ -7,68 +7,70 @@ import java.util.List;
 import java.util.Random;
 
 /**
- * Servidor de consultas concurrentes del LSDFMS (el esquema mostrado en clase).
+ * Servidor de consultas concurrentes del LSDFMS AquaData (esquema de clase).
  *
- * Varios clientes envian solicitudes de busqueda (por id o por pid) a una
- * ColaSincronizada. Cada hilo servidor toma una solicitud, resuelve la
- * consulta con acceso directo al indice (busqueda binaria en disco) y deja la
- * respuesta en el buzon del cliente que la pidio. Las respuestas de un mismo
- * cliente pueden llegar en un orden distinto al de envio, tal como explico el
- * profesor: no es necesario responder en el mismo orden de llegada.
+ * Varios clientes envian solicitudes de busqueda por los 5 campos indexables
+ * (id, estacion, parametro, rango de fechas, cuenca) a una ColaSincronizada.
+ * Cada hilo servidor toma una solicitud, resuelve la consulta con acceso directo
+ * al indice en disco y deja la respuesta en el buzon del cliente que la pidio.
+ * Las respuestas de un mismo cliente pueden llegar en orden distinto al de envio.
  *
  * La verificacion de cada respuesta es INDEPENDIENTE del indice: se lee el
  * registro apuntado directamente del archivo de datos y se comprueba que su
- * clave coincida con la consultada y que siga activo.
+ * clave coincida con la consultada, que este activo y que la ubicacion sea coherente.
  */
 final class ServidorConsultas {
     private ServidorConsultas() {}
 
-    // Tipos de solicitud
-    private static final byte ID_EN_RANGO = 1; // id dentro del rango de un archivo
-    private static final byte ID_FUERA = 2;    // id que no existe (por construccion)
-    private static final byte PID_MUESTRA = 3; // pid tomado de un registro activo real
-    private static final byte PID_FUERA = 4;   // pid que no existe (por construccion)
+    static final int LIMITE_RESULTADOS = 25;
 
-    /** Una peticion enviada por un cliente. */
     static final class Solicitud {
         final int cliente;
         final int numero;
-        final byte tipo;
+        final int campo;
         final long clave;
+        final long hasta;
+        final boolean rango;
+        final boolean ausente;
         long enviadaNs;
 
-        Solicitud(int cliente, int numero, byte tipo, long clave) {
+        Solicitud(int cliente, int numero, int campo, long clave, long hasta, boolean rango, boolean ausente) {
             this.cliente = cliente;
             this.numero = numero;
-            this.tipo = tipo;
+            this.campo = campo;
             this.clave = clave;
+            this.hasta = hasta;
+            this.rango = rango;
+            this.ausente = ausente;
         }
 
-        boolean porPid() {
-            return tipo == PID_MUESTRA || tipo == PID_FUERA;
+        String nombreCampo() {
+            return Formato.CAMPOS[campo];
         }
     }
 
-    /** Una respuesta depositada en el buzon del cliente. */
     static final class Respuesta {
         final Solicitud solicitud;
         final ListaLong ubicaciones;
+        final long totalIndice;
         final long microsServidor;
         final long enviadaNs;
 
-        Respuesta(Solicitud solicitud, ListaLong ubicaciones, long microsServidor) {
+        Respuesta(Solicitud solicitud, ListaLong ubicaciones, long totalIndice, long microsServidor) {
             this.solicitud = solicitud;
             this.ubicaciones = ubicaciones;
+            this.totalIndice = totalIndice;
             this.microsServidor = microsServidor;
             this.enviadaNs = solicitud.enviadaNs;
         }
     }
 
-    /** Resultado de una corrida del servidor, con sus contadores de verificacion. */
     static final class Resultado {
         int clientes, hilos, consultasPorCliente;
         long enviadas, recibidas, errores, fueraDeOrden;
-        long idEnRango, idAciertos, pidHistoriales, pidReferencias;
+        long porId, porEstacion, porParametro, porFecha, porCuenca;
+        long presentes, ausentesVerificados;
+        long referenciasComprobadas;
         long microsServidorSuma, microsServidorMax;
         long idaVueltaSuma, idaVueltaMax;
         long msTotal;
@@ -78,32 +80,28 @@ final class ServidorConsultas {
             if (erroresDetalle.size() < 10) erroresDetalle.add(mensaje);
         }
 
-        double aciertosId() {
-            return idEnRango == 0 ? 0 : (double) idAciertos / idEnRango;
-        }
-
         boolean correcto() {
-            return errores == 0
-                    && recibidas == enviadas
-                    && idEnRango > 0
-                    && aciertosId() >= 0.70;
+            return errores == 0 && recibidas == enviadas && enviadas > 0 && referenciasComprobadas > 0;
         }
     }
 
-    /** Contexto obtenido por un barrido secuencial, independiente de los indices. */
     private static final class Contexto {
         Metadata.Catalogo cat;
-        long idMax, pidMax;
-        final ListaLong pids = new ListaLong();
+        long idMax, tsMax;
+        final ListaLong estaciones = new ListaLong();
+        final ListaLong parametros = new ListaLong();
+        final ListaLong fechas = new ListaLong();
+        final ListaLong cuencas = new ListaLong();
     }
 
-    /** Barrera propia (synchronized / wait / notifyAll) entre clientes y el cierre de la cola. */
     private static final class Envios {
         int clientesListos;
     }
 
-    /** Ejecuta el servidor y verifica todas las respuestas. */
     static Resultado ejecutar(Path dir, int clientes, int consultas, int hilos, long semilla) throws Exception {
+        if (clientes < 1 || consultas < 1 || hilos < 1) {
+            throw new IllegalArgumentException("clientes, consultas e hilos deben ser >= 1");
+        }
         long t0 = System.nanoTime();
         final Resultado res = new Resultado();
         res.clientes = clientes;
@@ -117,7 +115,6 @@ final class ServidorConsultas {
         final ColaSincronizada<Respuesta>[] buzones = new ColaSincronizada[clientes];
         for (int c = 0; c < clientes; c++) buzones[c] = new ColaSincronizada<>();
 
-        // Cargas deterministas (semilla + numero de cliente).
         final List<List<Solicitud>> cargas = new ArrayList<>();
         for (int c = 0; c < clientes; c++) cargas.add(carga(c, consultas, semilla, ctx));
 
@@ -127,7 +124,6 @@ final class ServidorConsultas {
             servidores[i] = new Thread(() -> servir(dir, entrada, buzones, res, error), "servidor-" + (i + 1));
             servidores[i].start();
         }
-
         final Thread[] hilosCliente = new Thread[clientes];
         for (int c = 0; c < clientes; c++) {
             final int cc = c;
@@ -136,7 +132,6 @@ final class ServidorConsultas {
             hilosCliente[c].start();
         }
 
-        // Se cierra la cola cuando todos los clientes terminaron (enviaron y recibieron).
         synchronized (envios) {
             while (envios.clientesListos < clientes) envios.wait();
         }
@@ -157,17 +152,30 @@ final class ServidorConsultas {
         long atendidas = 0, usSuma = 0, usMax = 0;
         boolean muestra = false;
         try (Indice porId = Indice.abrir(dir, Formato.CAMPO_ID);
-             Indice porPid = Indice.abrir(dir, Formato.CAMPO_PID)) {
+             Indice porEstacion = Indice.abrir(dir, Formato.CAMPO_ESTACION);
+             Indice porParametro = Indice.abrir(dir, Formato.CAMPO_PARAMETRO);
+             Indice porFecha = Indice.abrir(dir, Formato.CAMPO_FECHA);
+             Indice porCuenca = Indice.abrir(dir, Formato.CAMPO_CUENCA)) {
+            Indice[] indices = {porId, porEstacion, porParametro, porFecha, porCuenca};
             Solicitud s;
             while ((s = entrada.tomar()) != null) {
                 long t = System.nanoTime();
-                ListaLong u;
-                if (s.porPid()) {
-                    u = porPid.buscarTodos(s.clave);
+                ListaLong u = new ListaLong();
+                long total = 0;
+                if (s.campo == Formato.CAMPO_ID) {
+                    long ub = indices[s.campo].buscar(s.clave);
+                    if (ub >= 0) {
+                        u.agregar(ub);
+                        total = 1;
+                    }
+                } else if (s.campo == Formato.CAMPO_FECHA) {
+                    Indice.ResultadoRango rr = indices[s.campo].buscarRango(s.clave, s.hasta, LIMITE_RESULTADOS);
+                    u = rr.ubicaciones;
+                    total = u.n;
                 } else {
-                    long ubic = porId.buscar(s.clave);
-                    u = new ListaLong();
-                    if (ubic >= 0) u.agregar(ubic);
+                    Indice.ResultadoClave rc = indices[s.campo].buscarConLimite(s.clave, LIMITE_RESULTADOS);
+                    u = rc.ubicaciones;
+                    total = rc.total;
                 }
                 long us = (System.nanoTime() - t) / 1000;
                 atendidas++;
@@ -175,10 +183,11 @@ final class ServidorConsultas {
                 if (us > usMax) usMax = us;
                 if (!muestra) {
                     muestra = true;
-                    Consola.hilo("SRV muestra: cliente %d %s=%d -> %,d referencia(s) en %,d us",
-                            s.cliente + 1, s.porPid() ? "pid" : "id", s.clave, u.n, us);
+                    Consola.hilo("SRV muestra: cliente %d %s=%d%s -> %,d referencia(s) (total indice %,d) en %d us",
+                            s.cliente + 1, s.nombreCampo(), s.clave,
+                            s.rango ? ".." + s.hasta : "", u.n, total, us);
                 }
-                buzones[s.cliente].poner(new Respuesta(s, u, us));
+                buzones[s.cliente].poner(new Respuesta(s, u, total, us));
             }
         } catch (Throwable e) {
             synchronized (error) {
@@ -189,7 +198,7 @@ final class ServidorConsultas {
                 res.microsServidorSuma += usSuma;
                 res.microsServidorMax = Math.max(res.microsServidorMax, usMax);
             }
-            Consola.hilo("servidor atendio %,d solicitudes (maximo %,d us por consulta)", atendidas, usMax);
+            Consola.hilo("servidor atendio %,d solicitudes (maximo %d us por consulta)", atendidas, usMax);
         }
     }
 
@@ -197,12 +206,10 @@ final class ServidorConsultas {
             ColaSincronizada<Solicitud> entrada, ColaSincronizada<Respuesta> buzon,
             Resultado res, Throwable[] error, Envios envios) {
         long recibidas = 0, errores = 0, fueraDeOrden = 0;
-        long aciertos = 0, enRango = 0, historiales = 0, referencias = 0;
+        long cId = 0, cEst = 0, cPar = 0, cFec = 0, cCue = 0;
+        long presentes = 0, ausentes = 0, referencias = 0;
         long idaSuma = 0, idaMax = 0;
         try {
-            // Ventana de solicitudes en vuelo: el cliente mantiene pocas
-            // peticiones pendientes para que la latencia mida el servicio y no
-            // una cola gigante acumulada.
             final int ventana = Math.min(16, carga.size());
             int enviadas = 0;
             for (; enviadas < ventana; enviadas++) {
@@ -239,17 +246,16 @@ final class ServidorConsultas {
                 }
             }
 
-            // La verificacion (que lee los registros del disco) se hace al final
-            // para no mezclar su costo con la latencia del servidor.
             for (Respuesta r : respuestas) {
-                if (r.solicitud.tipo == ID_EN_RANGO) {
-                    enRango++;
-                    if (r.ubicaciones.n == 1) aciertos++;
-                } else if (r.solicitud.tipo == PID_MUESTRA) {
-                    historiales++;
-                    referencias += r.ubicaciones.n;
+                switch (r.solicitud.campo) {
+                    case Formato.CAMPO_ID: cId++; break;
+                    case Formato.CAMPO_ESTACION: cEst++; break;
+                    case Formato.CAMPO_PARAMETRO: cPar++; break;
+                    case Formato.CAMPO_FECHA: cFec++; break;
+                    default: cCue++; break;
                 }
-
+                if (r.solicitud.ausente) ausentes++; else presentes++;
+                referencias += r.ubicaciones.n;
                 String problema = comprobar(dir, r);
                 if (problema != null) {
                     errores++;
@@ -284,10 +290,8 @@ final class ServidorConsultas {
                 res.recibidas += recibidas;
                 res.errores += errores;
                 res.fueraDeOrden += fueraDeOrden;
-                res.idEnRango += enRango;
-                res.idAciertos += aciertos;
-                res.pidHistoriales += historiales;
-                res.pidReferencias += referencias;
+                res.porId += cId; res.porEstacion += cEst; res.porParametro += cPar; res.porFecha += cFec; res.porCuenca += cCue;
+                res.presentes += presentes; res.ausentesVerificados += ausentes; res.referenciasComprobadas += referencias;
                 res.idaVueltaSuma += idaSuma;
                 res.idaVueltaMax = Math.max(res.idaVueltaMax, idaMax);
             }
@@ -299,45 +303,60 @@ final class ServidorConsultas {
     }
 
     /**
-     * Comprobacion independiente: lee el registro apuntado y verifica su clave
-     * y su marca. No usa el indice, solo archivo + offset.
+     * Comprobacion independiente: lee el registro apuntado y verifica su clave,
+     * su marca y (si es rango) su timestamp. No usa el indice, solo archivo + offset.
      */
     private static String comprobar(Path dir, Respuesta r) throws IOException {
         Solicitud s = r.solicitud;
         ListaLong u = r.ubicaciones;
-        boolean porPid = s.porPid();
-        if (s.tipo == ID_FUERA || s.tipo == PID_FUERA) {
-            if (u.n != 0) {
-                return "clave ausente " + (porPid ? "pid" : "id") + "=" + s.clave + " devolvio " + u.n + " referencias";
+        if (s.ausente) {
+            if (u.n != 0 || r.totalIndice != 0) {
+                return "clave ausente " + s.nombreCampo() + "=" + s.clave + " devolvio " + u.n
+                        + " referencias (total indice " + r.totalIndice + ")";
             }
             return null;
         }
-        if (!porPid && u.n > 1) return "id=" + s.clave + " devolvio " + u.n + " referencias (deberia ser unica)";
-        if (porPid && u.n == 0) return "pid=" + s.clave + " (de un registro activo real) no devolvio referencias";
+        if (s.campo == Formato.CAMPO_ID && u.n > 1) {
+            return "id=" + s.clave + " devolvio " + u.n + " referencias (deberia ser unica)";
+        }
+        if (u.n == 0) {
+            // Un id dentro del rango de un archivo puede no existir (hueco o eliminado): es un fallo de busqueda valido.
+            if (s.campo == Formato.CAMPO_ID) return null;
+            return s.nombreCampo() + "=" + s.clave + " (de una clave presente) no devolvio referencias";
+        }
         for (int i = 0; i < u.n; i++) {
             byte[] reg;
             try {
                 reg = Metadata.leerRegistro(dir, u.datos[i]);
             } catch (IOException e) {
-                return "referencia invalida de " + (porPid ? "pid" : "id") + "=" + s.clave + ": " + e.getMessage();
+                return "referencia invalida de " + s.nombreCampo() + "=" + s.clave + ": " + e.getMessage();
             }
-            long claveReg = Bytes.getLong(reg, porPid ? Formato.OFF_PID : Formato.OFF_ID);
-            if (claveReg != s.clave) {
-                return (porPid ? "pid" : "id") + "=" + s.clave + " apunta a un registro con clave " + claveReg;
+            if (s.campo != Formato.CAMPO_FECHA) {
+                long claveReg = Formato.clave(reg, 0, s.campo);
+                if (claveReg != s.clave) {
+                    return s.nombreCampo() + "=" + s.clave + " apunta a un registro con clave " + claveReg;
+                }
+            } else {
+                long ts = Bytes.getLong(reg, Formato.OFF_TS);
+                boolean dentro = s.rango ? (ts >= s.clave && ts <= s.hasta) : (ts == s.clave);
+                if (!dentro) {
+                    return "fecha=" + s.clave + (s.rango ? ".." + s.hasta : "") + " apunta a un registro con timestamp " + ts;
+                }
             }
             if (reg[Formato.OFF_MARCA] != Formato.ACTIVO) {
-                return (porPid ? "pid" : "id") + "=" + s.clave + " apunta a un registro eliminado";
+                return s.nombreCampo() + "=" + s.clave + " apunta a un registro eliminado";
             }
         }
         return null;
     }
 
-    /** Barrido secuencial: limites reales de id/pid y muestra de pids activos. */
+    /** Barrido secuencial: limites reales y muestras de claves activas para generar cargas. */
     private static Contexto contexto(Path dir) throws IOException {
         Contexto ctx = new Contexto();
         ctx.cat = Metadata.leer(dir);
         long vistos = 0;
         final int paso = 977;
+        ctx.tsMax = 0;
         for (Metadata.InfoArchivo a : ctx.cat.archivos) {
             Path ruta = Metadata.rutaDatos(dir, a.num);
             CabeceraArchivo cab = CabeceraArchivo.leer(ruta);
@@ -346,48 +365,81 @@ final class ServidorConsultas {
                 while (in.siguiente()) {
                     if (b[in.pos + Formato.OFF_MARCA] != Formato.ACTIVO) continue;
                     long id = Bytes.getLong(b, in.pos + Formato.OFF_ID);
-                    long pid = Bytes.getLong(b, in.pos + Formato.OFF_PID);
+                    long ts = Bytes.getLong(b, in.pos + Formato.OFF_TS);
                     if (id > ctx.idMax) ctx.idMax = id;
-                    if (pid > ctx.pidMax) ctx.pidMax = pid;
-                    if (++vistos % paso == 0) ctx.pids.agregar(pid);
+                    if (ts > ctx.tsMax) ctx.tsMax = ts;
+                    if (++vistos % paso == 0) {
+                        ctx.estaciones.agregar(Bytes.getLong(b, in.pos + Formato.OFF_ESTACION));
+                        ctx.parametros.agregar(Bytes.getInt(b, in.pos + Formato.OFF_PARAMETRO) & 0xFFFFFFFFL);
+                        ctx.fechas.agregar(ts);
+                        ctx.cuencas.agregar(Bytes.getInt(b, in.pos + Formato.OFF_CUENCA) & 0xFFFFFFFFL);
+                    }
                 }
             }
         }
         return ctx;
     }
 
-    /** Carga determinista: 60 % ids, 40 % pids; 75 % existentes, 25 % ausentes. */
+    private static long muestra(ListaLong lista, Random rnd) {
+        return lista.datos[rnd.nextInt(lista.n)];
+    }
+
+    /** Carga determinista: mezcla de los 5 campos con claves existentes y ausentes. */
     private static List<Solicitud> carga(int cliente, int consultas, long semilla, Contexto ctx) {
         Random rnd = new Random(semilla * 1_000_003L + cliente * 7_919L + 17);
         List<Solicitud> lista = new ArrayList<>(consultas);
         for (int i = 0; i < consultas; i++) {
-            boolean porId = rnd.nextInt(100) < 60;
-            byte tipo;
-            long clave;
-            if (porId) {
-                if (rnd.nextInt(100) < 75) {
-                    Metadata.InfoArchivo a = ctx.cat.archivos.get(rnd.nextInt(ctx.cat.archivos.size()));
-                    long rango = Math.max(1, a.idMax - a.idMin + 1);
-                    clave = a.idMin + rnd.nextLong(rango);
-                    tipo = ID_EN_RANGO;
-                } else if (rnd.nextBoolean()) {
-                    tipo = ID_FUERA;
-                    clave = ctx.idMax + 1 + rnd.nextLong(1_000_000L);
-                } else {
-                    tipo = ID_FUERA;
-                    clave = -1 - rnd.nextLong(1_000_000L); // negativa: no existe y cae antes de toda particion
+            int tipo = rnd.nextInt(100);
+            int campo;
+            if (tipo < 25) campo = Formato.CAMPO_ID;
+            else if (tipo < 50) campo = Formato.CAMPO_ESTACION;
+            else if (tipo < 70) campo = Formato.CAMPO_PARAMETRO;
+            else if (tipo < 85) campo = Formato.CAMPO_FECHA;
+            else campo = Formato.CAMPO_CUENCA;
+
+            boolean presente = rnd.nextInt(100) < 78;
+            long clave, hasta = 0;
+            boolean rango = false;
+            if (!presente) {
+                switch (campo) {
+                    case Formato.CAMPO_ID: clave = -1 - rnd.nextLong(1_000_000L); break;
+                    case Formato.CAMPO_ESTACION: clave = 900_000L + rnd.nextInt(100_000); break;
+                    case Formato.CAMPO_PARAMETRO: clave = 90L + rnd.nextInt(50); break;
+                    case Formato.CAMPO_FECHA:
+                        rango = true;
+                        clave = ctx.tsMax + 30L * 24 * 3600 * 1000 + rnd.nextInt(1_000_000);
+                        hasta = clave + 24L * 3600 * 1000;
+                        break;
+                    default: clave = 9L + rnd.nextInt(20); break;
                 }
-            } else if (rnd.nextInt(100) < 75 && ctx.pids.n > 0) {
-                clave = ctx.pids.datos[rnd.nextInt(ctx.pids.n)];
-                tipo = PID_MUESTRA;
-            } else if (rnd.nextBoolean()) {
-                tipo = PID_FUERA;
-                clave = ctx.pidMax + 1 + rnd.nextLong(1_000_000L);
             } else {
-                tipo = PID_FUERA;
-                clave = -2 - (rnd.nextLong(500_000L) * 2); // negativa par: no existe
+                switch (campo) {
+                    case Formato.CAMPO_ID: {
+                        Metadata.InfoArchivo a = ctx.cat.archivos.get(rnd.nextInt(ctx.cat.archivos.size()));
+                        long ancho = Math.max(1, a.idMax - a.idMin + 1);
+                        clave = a.idMin + rnd.nextLong(ancho);
+                        break;
+                    }
+                    case Formato.CAMPO_ESTACION:
+                        clave = ctx.estaciones.n > 0 ? muestra(ctx.estaciones, rnd) : 101;
+                        break;
+                    case Formato.CAMPO_PARAMETRO:
+                        clave = ctx.parametros.n > 0 ? muestra(ctx.parametros, rnd) : 1;
+                        break;
+                    case Formato.CAMPO_FECHA: {
+                        rango = true;
+                        long ts = ctx.fechas.n > 0 ? muestra(ctx.fechas, rnd) : 0;
+                        long ventana = 2L * 24 * 3600 * 1000;
+                        clave = Math.max(0, ts - ventana);
+                        hasta = ts + ventana;
+                        break;
+                    }
+                    default:
+                        clave = ctx.cuencas.n > 0 ? muestra(ctx.cuencas, rnd) : 1;
+                        break;
+                }
             }
-            lista.add(new Solicitud(cliente, i, tipo, clave));
+            lista.add(new Solicitud(cliente, i, campo, clave, hasta, rango, !presente));
         }
         return lista;
     }
@@ -401,10 +453,10 @@ final class ServidorConsultas {
         sb.append(String.format("  Respuestas recibidas .......... %,d%n", r.recibidas));
         sb.append(String.format("  Errores de verificacion ....... %,d%n", r.errores));
         sb.append(String.format("  Respuestas fuera de orden ..... %,d (los clientes no esperan orden)%n", r.fueraDeOrden));
-        sb.append(String.format("  Consultas por id en rango ..... %,d (aciertos %,d, %.1f %%)%n",
-                r.idEnRango, r.idAciertos, r.aciertosId() * 100));
-        sb.append(String.format("  Historiales por pid ........... %,d (%,d referencias comprobadas)%n",
-                r.pidHistoriales, r.pidReferencias));
+        sb.append(String.format("  Consultas por campo ........... id=%,d estacion=%,d parametro=%,d fecha=%,d cuenca=%,d%n",
+                r.porId, r.porEstacion, r.porParametro, r.porFecha, r.porCuenca));
+        sb.append(String.format("  Claves presentes / ausentes ... %,d / %,d%n", r.presentes, r.ausentesVerificados));
+        sb.append(String.format("  Referencias verificadas ........ %,d (lectura directa del disco)%n", r.referenciasComprobadas));
         sb.append(String.format("  Latencia del servidor ......... promedio %,d us (maximo %,d us)%n",
                 r.enviadas == 0 ? 0 : r.microsServidorSuma / Math.max(1, r.enviadas), r.microsServidorMax));
         sb.append(String.format("  Tiempo de ida y vuelta ........ promedio %,d us (maximo %,d us)%n",

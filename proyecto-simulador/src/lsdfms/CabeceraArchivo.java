@@ -20,7 +20,11 @@ final class CabeceraArchivo {
         raf.seek(0);
         raf.readFully(b);
         if (Bytes.getInt(b, 0) != Formato.MAGIC_DATOS) {
-            throw new IOException("No es un archivo de datos LSDFMS (magic invalido)");
+            throw new IOException("No es un archivo de datos AquaData LSDFMS (magic invalido)");
+        }
+        int version = Bytes.getInt(b, 4);
+        if (version != Formato.VERSION) {
+            throw new IOException("Version de formato no soportada: " + version + " (se espera " + Formato.VERSION + ")");
         }
         CabeceraArchivo c = new CabeceraArchivo();
         c.numArchivo = Bytes.getInt(b, 8);
@@ -31,6 +35,9 @@ final class CabeceraArchivo {
         c.finDatos = Bytes.getLong(b, 40);
         c.idMin = Bytes.getLong(b, 48);
         c.idMax = Bytes.getLong(b, 56);
+        if (c.finDatos < Formato.TAM_CABECERA) {
+            throw new IOException("Cabecera invalida: finDatos=" + c.finDatos);
+        }
         return c;
     }
 

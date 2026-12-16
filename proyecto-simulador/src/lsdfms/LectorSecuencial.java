@@ -30,9 +30,17 @@ final class LectorSecuencial implements Closeable {
     private int sucioFin = -1;
 
     LectorSecuencial(Path ruta, String modo, long finDatos) throws IOException {
+        this(ruta, modo, Formato.TAM_CABECERA, finDatos);
+    }
+
+    /** Permite recorrer un segmento [inicio, finDatos) que empieza en un limite de registro. */
+    LectorSecuencial(Path ruta, String modo, long inicio, long finDatos) throws IOException {
+        if (inicio < Formato.TAM_CABECERA || finDatos < inicio) {
+            throw new IOException("Segmento invalido: [" + inicio + ", " + finDatos + ")");
+        }
         this.raf = new RandomAccessFile(ruta.toFile(), modo);
-        this.base = Formato.TAM_CABECERA;
-        this.posLectura = Formato.TAM_CABECERA;
+        this.base = inicio;
+        this.posLectura = inicio;
         this.finDatos = finDatos;
     }
 

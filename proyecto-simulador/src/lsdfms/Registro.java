@@ -6,103 +6,160 @@ import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
 /**
- * Vista decodificada de un registro (solo para mostrarlo; INDEX y PACK
+ * Vista decodificada de un registro AquaData v2 (solo para mostrarlo; INDEX y PACK
  * trabajan directamente sobre los bytes para no crear objetos).
  *
- * Carga util por tipo (a partir del byte 30):
- *
- * PROCESO (resumen contable que se escribe cuando el proceso termina)
- *   30 int  memoria en KB      34 byte prioridad (1..3)
- *   35 int  cuota en ms        39 int  tiempo total solicitado (ms)
- *   43 int  CPU consumida (ms) 47 int  cantidad de turnos
- *   51 byte estado final (CANCEL o FINISH)
- *   52 cadena usuario | cadena nombre | cadena comando   (longitud variable)
- *
- * TURNO (una porcion de CPU otorgada al proceso)
- *   30 int numero de turno  34 int duracion (ms)  38 int restante (ms)
- *   42 byte estado posterior al turno
- *
- * EVENTO (transicion de estado del proceso)
- *   30 byte tipo de evento  31 cadena mensaje      (longitud variable)
+ * Carga util por tipo (a partir del byte 38):
+ *  MEDICION (1): double valor, byte nivel, cadena unidad, cadena metodo, cadena observacion
+ *  ESTACION (2): int altitud, int latitud*1e6, int longitud*1e6,
+ *                cadena nombre, cadena distrito, cadena descripcion
+ *  ALERTA   (3): byte nivel, cadena mensaje, cadena accion
  */
 final class Registro {
+    static final DateTimeFormatter FECHA =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneOffset.ofHours(-5));
+
     int longitud;
     byte tipo;
     byte marca;
     long id;
-    long pid;
+    long estacion;
     long ts;
+    int parametro;
+    int cuenca;
 
-    int memoriaKb, cuotaMs, tiempoTotalMs, cpuMs, turnos;
-    byte prioridad, estadoFinal;
-    String usuario, nombre, comando;
+    // MEDICION
+    double valor;
+    byte nivel;
+    String unidad, metodo, observacion;
 
-    int numTurno, duracionMs, restanteMs;
-    byte estadoPosterior;
+    // ESTACION
+    int altitud, latitudE6, longitudE6;
+    String nombre, distrito, descripcion;
 
-    byte tipoEvento;
-    String mensaje;
+    // ALERTA
+    String mensaje, accion;
 
-    private static final DateTimeFormatter FECHA =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS").withZone(ZoneOffset.ofHours(-5));
+    private static String leerCadena(byte[] b, int p, int fin) {
+        if (p + 2 > fin) throw new IllegalStateException("Registro corrupto: cadena truncada en offset " + p);
+        int n = ((b[p] & 0xFF) << 8) | (b[p + 1] & 0xFF);
+        if (p + 2 + n > fin) throw new IllegalStateException("Registro corrupto: cadena excede el registro en offset " + p);
+        return new String(b, p + 2, n, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private static int avanzarCadena(byte[] b, int p, int fin) {
+        if (p + 2 > fin) throw new IllegalStateException("Registro corrupto: cadena truncada en offset " + p);
+        int n = ((b[p] & 0xFF) << 8) | (b[p + 1] & 0xFF);
+        if (p + 2 + n > fin) throw new IllegalStateException("Registro corrupto: cadena excede el registro en offset " + p);
+        return p + 2 + n;
+    }
+
+    static int nivelDe(byte[] b, int p) {
+        byte tipo = b[p + Formato.OFF_TIPO];
+        if (tipo == Formato.TIPO_MEDICION) return b[p + Formato.OFF_M_NIVEL] & 0xFF;
+        if (tipo == Formato.TIPO_ALERTA) return b[p + Formato.OFF_A_NIVEL] & 0xFF;
+        return -1;
+    }
 
     static Registro decodificar(byte[] b, int p) {
         Registro r = new Registro();
         r.longitud = Bytes.getInt(b, p + Formato.OFF_LEN);
+        int fin = p + r.longitud;
+        if (r.longitud < Formato.OFF_CARGA || fin > b.length) {
+            throw new IllegalStateException("Longitud de registro invalida: " + r.longitud);
+        }
+        try {
+            Formato.validarComun(b, p, r.longitud);
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
         r.tipo = b[p + Formato.OFF_TIPO];
         r.marca = b[p + Formato.OFF_MARCA];
         r.id = Bytes.getLong(b, p + Formato.OFF_ID);
-        r.pid = Bytes.getLong(b, p + Formato.OFF_PID);
+        r.estacion = Bytes.getLong(b, p + Formato.OFF_ESTACION);
         r.ts = Bytes.getLong(b, p + Formato.OFF_TS);
+        r.parametro = Bytes.getInt(b, p + Formato.OFF_PARAMETRO);
+        r.cuenca = Bytes.getInt(b, p + Formato.OFF_CUENCA);
         int c = p + Formato.OFF_CARGA;
         switch (r.tipo) {
-            case Formato.TIPO_PROCESO:
-                r.memoriaKb = Bytes.getInt(b, c);
-                r.prioridad = b[c + 4];
-                r.cuotaMs = Bytes.getInt(b, c + 5);
-                r.tiempoTotalMs = Bytes.getInt(b, c + 9);
-                r.cpuMs = Bytes.getInt(b, c + 13);
-                r.turnos = Bytes.getInt(b, c + 17);
-                r.estadoFinal = b[c + 21];
-                int q = c + 22;
-                r.usuario = Bytes.getCadena(b, q);
-                q += 2 + Bytes.lenCadena(b, q);
-                r.nombre = Bytes.getCadena(b, q);
-                q += 2 + Bytes.lenCadena(b, q);
-                r.comando = Bytes.getCadena(b, q);
+            case Formato.TIPO_MEDICION: {
+                if (c + 9 > fin) throw new IllegalStateException("Registro MEDICION truncado");
+                r.valor = Double.longBitsToDouble(Bytes.getLong(b, c));
+                r.nivel = b[c + 8];
+                int q = c + 9;
+                r.unidad = leerCadena(b, q, fin);
+                q = avanzarCadena(b, q, fin);
+                r.metodo = leerCadena(b, q, fin);
+                q = avanzarCadena(b, q, fin);
+                r.observacion = leerCadena(b, q, fin);
                 break;
-            case Formato.TIPO_TURNO:
-                r.numTurno = Bytes.getInt(b, c);
-                r.duracionMs = Bytes.getInt(b, c + 4);
-                r.restanteMs = Bytes.getInt(b, c + 8);
-                r.estadoPosterior = b[c + 12];
+            }
+            case Formato.TIPO_ESTACION: {
+                if (c + 12 > fin) throw new IllegalStateException("Registro ESTACION truncado");
+                r.altitud = Bytes.getInt(b, c);
+                r.latitudE6 = Bytes.getInt(b, c + 4);
+                r.longitudE6 = Bytes.getInt(b, c + 8);
+                int q = c + 12;
+                r.nombre = leerCadena(b, q, fin);
+                q = avanzarCadena(b, q, fin);
+                r.distrito = leerCadena(b, q, fin);
+                q = avanzarCadena(b, q, fin);
+                r.descripcion = leerCadena(b, q, fin);
                 break;
-            case Formato.TIPO_EVENTO:
-                r.tipoEvento = b[c];
-                r.mensaje = Bytes.getCadena(b, c + 1);
+            }
+            case Formato.TIPO_ALERTA: {
+                if (c + 1 > fin) throw new IllegalStateException("Registro ALERTA truncado");
+                r.nivel = b[c];
+                int q = c + 1;
+                r.mensaje = leerCadena(b, q, fin);
+                q = avanzarCadena(b, q, fin);
+                r.accion = leerCadena(b, q, fin);
                 break;
+            }
             default:
                 throw new IllegalStateException("Tipo de registro desconocido: " + r.tipo);
         }
         return r;
     }
 
-    String describir() {
-        String comun = String.format(Locale.US, "%-7s id=%d pid=%d %s (%d bytes)%s",
-                Formato.TIPOS[tipo], id, pid, FECHA.format(Instant.ofEpochMilli(ts)), longitud,
-                marca == Formato.ELIMINADO ? " [ELIMINADO LOGICAMENTE]" : "");
+    static String fecha(long ts) {
+        return FECHA.format(Instant.ofEpochMilli(ts));
+    }
+
+    String descripcionCorta() {
+        String estado = marca == Formato.ELIMINADO ? " [ELIMINADO LOGICAMENTE]" : "";
         switch (tipo) {
-            case Formato.TIPO_PROCESO:
-                return comun + String.format(Locale.US,
-                        "%n           usuario=%s nombre=%s estado=%s prioridad=%d cuota=%dms memoria=%dKB"
-                        + "%n           total=%dms cpu=%dms turnos=%d comando=\"%s\"",
-                        usuario, nombre, Formato.nombreEstado(estadoFinal), prioridad, cuotaMs, memoriaKb,
-                        tiempoTotalMs, cpuMs, turnos, comando);
-            case Formato.TIPO_TURNO:
-                return comun + String.format(Locale.US, "%n           turno #%d duracion=%dms restante=%dms -> %s",
-                        numTurno, duracionMs, restanteMs, Formato.nombreEstado(estadoPosterior));
+            case Formato.TIPO_MEDICION:
+                return String.format(Locale.US, "MEDICION id=%d %s %s=%s %s [%s] marca=%s%s",
+                        id, Dominio.nombreEstacion((int) estacion), Dominio.nombreParametro(parametro),
+                        Dominio.formatearValor(parametro, valor), unidad, Dominio.nombreNivel(nivel),
+                        marca == Formato.ELIMINADO ? "ELIMINADO" : "ACTIVO", estado);
+            case Formato.TIPO_ESTACION:
+                return String.format(Locale.US, "ESTACION id=%d codigo=%d %s distrito=%s (%s) altitud=%d msnm%s",
+                        id, estacion, nombre, distrito, Dominio.nombreCuenca(cuenca), altitud, estado);
             default:
-                return comun + String.format(Locale.US, "%n           %s: %s", Formato.EVENTOS[tipoEvento], mensaje);
+                return String.format(Locale.US, "ALERTA id=%d %s %s nivel=%s: %s%s",
+                        id, Dominio.nombreEstacion((int) estacion), Dominio.nombreParametro(parametro),
+                        Dominio.nombreNivel(nivel), mensaje, estado);
+        }
+    }
+
+    String describir() {
+        String comun = String.format(Locale.US, "%-8s id=%d estacion=%d (%s) %s parametro=%d (%s) cuenca=%d (%s) %s (%d bytes)%s",
+                Formato.TIPOS[tipo], id, estacion, Dominio.nombreEstacion((int) estacion), fecha(ts),
+                parametro, Dominio.nombreParametro(parametro), cuenca, Dominio.nombreCuenca(cuenca),
+                marca == Formato.ELIMINADO ? "[ELIMINADO LOGICAMENTE]" : "[ACTIVO]", longitud,
+                marca == Formato.ELIMINADO ? " *" : "");
+        switch (tipo) {
+            case Formato.TIPO_MEDICION:
+                return comun + String.format(Locale.US, "%n           valor=%s %s nivel=%s metodo=\"%s\" observacion=\"%s\"",
+                        Dominio.formatearValor(parametro, valor), unidad, Dominio.nombreNivel(nivel), metodo, observacion);
+            case Formato.TIPO_ESTACION:
+                return comun + String.format(Locale.US, "%n           nombre=\"%s\" distrito=\"%s\" lat=%.6f lon=%.6f altitud=%d msnm%n           %s",
+                        nombre, distrito, latitudE6 / 1e6, longitudE6 / 1e6, altitud, descripcion);
+            default:
+                return comun + String.format(Locale.US, "%n           nivel=%s mensaje=\"%s\" accion=\"%s\"",
+                        Dominio.nombreNivel(nivel), mensaje, accion);
         }
     }
 }
