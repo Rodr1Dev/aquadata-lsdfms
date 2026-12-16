@@ -73,17 +73,19 @@ EOF
     printf 'TOKEN_DADO=%q\nENTORNO=%q\nPUERTO=%q\nMODO=%q\n' "${AQUADATA_TOKEN:-}" "$ENTORNO" "$PUERTO" "$MODO"
     cat <<'EOF'
 set -euo pipefail
-if [[ ! -f /etc/aquadata.env ]]; then
-  TOKEN="${TOKEN_DADO:-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')}"
-  if [[ "$MODO" == "compartido" ]]; then ESCUCHA=127.0.0.1; OPCIONES="-Xmx384m"; else ESCUCHA=0.0.0.0; OPCIONES="-XX:MaxRAMPercentage=70"; fi
-  (
-    umask 077
-    printf 'AQUADATA_DIR=/var/lib/aquadata/datos\nAQUADATA_RESULTADOS=/var/lib/aquadata/resultados\n' > /etc/aquadata.env
-    printf 'AQUADATA_HOST=%s\nAQUADATA_PORT=%s\nAQUADATA_ENTORNO="%s"\nAQUADATA_TOKEN=%s\nAQUADATA_JAVA_OPTS=%s\n' \
-      "$ESCUCHA" "$PUERTO" "$ENTORNO" "$TOKEN" "$OPCIONES" >> /etc/aquadata.env
-  )
-  echo "Token de operaciones guardado en /etc/aquadata.env (sudo cat /etc/aquadata.env)"
-fi
+# El archivo se regenera en cada instalacion para que la direccion de escucha siempre
+# corresponda al modo pedido; solo se conserva el token existente.
+TOKEN_ACTUAL="$(sed -n 's/^AQUADATA_TOKEN=//p' /etc/aquadata.env 2>/dev/null || true)"
+TOKEN="${TOKEN_DADO:-${TOKEN_ACTUAL:-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')}}"
+if [[ "$MODO" == "compartido" ]]; then ESCUCHA=127.0.0.1; OPCIONES="-Xmx384m"; else ESCUCHA=0.0.0.0; OPCIONES="-XX:MaxRAMPercentage=70"; fi
+(
+  umask 077
+  printf 'AQUADATA_DIR=/var/lib/aquadata/datos\nAQUADATA_RESULTADOS=/var/lib/aquadata/resultados\n' > /etc/aquadata.env.nuevo
+  printf 'AQUADATA_HOST=%s\nAQUADATA_PORT=%s\nAQUADATA_ENTORNO="%s"\nAQUADATA_TOKEN=%s\nAQUADATA_JAVA_OPTS=%s\n' \
+    "$ESCUCHA" "$PUERTO" "$ENTORNO" "$TOKEN" "$OPCIONES" >> /etc/aquadata.env.nuevo
+  mv /etc/aquadata.env.nuevo /etc/aquadata.env
+)
+[[ -z "$TOKEN_ACTUAL" ]] && echo "Token de operaciones guardado en /etc/aquadata.env (sudo cat /etc/aquadata.env)"
 cp /opt/aquadata/deploy/aquadata.service /etc/systemd/system/aquadata.service
 mkdir -p /etc/systemd/system/aquadata.service.d
 if [[ "$MODO" == "compartido" ]]; then
@@ -96,11 +98,24 @@ fi
 systemctl daemon-reload
 systemctl enable aquadata >/dev/null
 systemctl restart aquadata
-if [[ "$MODO" == "dedicado" ]] && command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
-  ufw allow "$PUERTO/tcp" >/dev/null
+if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
+  if [[ "$MODO" == "dedicado" ]]; then
+    ufw allow "$PUERTO/tcp" >/dev/null
+  else
+    ufw delete allow "$PUERTO/tcp" >/dev/null 2>&1 || true
+  fi
 fi
 for _ in $(seq 1 30); do
-  if curl -fsS "http://127.0.0.1:$PUERTO/health" >/dev/null 2>&1; then echo "Servicio activo"; exit 0; fi
+  if curl -fsS "http://127.0.0.1:$PUERTO/health" >/dev/null 2>&1; then
+    if ! ss -ltn "sport = :$PUERTO" | grep -q "$ESCUCHA:$PUERTO"; then
+      echo "El servicio no escucha en $ESCUCHA:$PUERTO como pide el modo $MODO; se detiene"
+      ss -ltn "sport = :$PUERTO"
+      systemctl stop aquadata
+      exit 1
+    fi
+    echo "Servicio activo en $ESCUCHA:$PUERTO (modo $MODO)"
+    exit 0
+  fi
   sleep 1
 done
 journalctl -u aquadata -n 40 --no-pager
