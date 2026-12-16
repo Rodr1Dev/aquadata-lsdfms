@@ -1,7 +1,7 @@
 ==============================================================================
  AquaData LSDFMS - PRUEBA E2E (calidad del agua del rio Rimac)
 ==============================================================================
- Fecha     : 2026-12-16 01:03:16
+ Fecha     : 2026-12-16 01:27:00
  Entorno   : Windows 11 amd64, Java 17.0.20.1, 16 nucleos logicos
  Host      : PcRodr1
  Escenario : 5 archivos x 16 MB; 8 hilos; servidor 8 clientes x 120 consultas
@@ -13,7 +13,7 @@ PASO 1. GENERAR LA BITACORA DEL RIO RIMAC
   Archivos ................... 5 (ranura W = 248 bytes)
   Registros .................. 357,151
   Tamano en disco ............ 84.5 MB (relleno de ranuras: 41.9 MB, 49.6 %)
-  Tiempo ..................... 203 ms
+  Tiempo ..................... 211 ms
   [OK] catalogo = recorrido secuencial (357,151 registros)
   [OK] cada lote trae la ficha de las 12 estaciones (60 fichas)
   [OK] existe desperdicio por relleno de ranuras (registros de longitud variable)
@@ -28,8 +28,8 @@ PASO 2. ACCESO DIRECTO Y ENTRADAS INVALIDAS
   [OK] archivo truncado detectado al abrirlo
 
 PASO 3. INDEX() SERIAL Y PARALELO
-  Serial (1 hilo) ............ 349 ms
-  Paralelo ................... 100 ms con 8 hilos de datos (5 tramos) + 5 hilos funcionales -> speedup 3.49
+  Serial (1 hilo) ............ 293 ms
+  Paralelo ................... 84 ms con 8 hilos de datos (5 tramos) + 5 hilos funcionales -> speedup 3.49
   SHA-256 indice ............. 32b0cce50edaeb2032b5cb65ce6fdc0ddb0c30806f7cf4fc2aaf79622c7f51d6
   [OK] indice paralelo identico al serial
   [OK] 5 columnas de 357,151 entradas
@@ -37,8 +37,8 @@ PASO 3. INDEX() SERIAL Y PARALELO
   [OK] 50 ids conocidos encontrados por busqueda binaria y 2 ids inexistentes no
 
 PASO 4. CATALOGO DE METADATOS TRAS REINICIO
-  [OK] metadata.cat borrado y reconstruido desde las cabeceras (Catalogo reconstruido desde las cabeceras (No existe el repositorio de metadata en 'datos_e2e'. Ejecute 'generar' (o 'recuperar' si ya hay archivos de datos).))
-    rechazo esperado: metadata.cat corrupto (null). Ejecute 'recuperar'.
+  [OK] metadata.cat borrado y reconstruido desde las cabeceras (Catalogo reconstruido desde las cabeceras (metadata.cat no existia))
+    rechazo esperado: metadata.cat corrupto (archivo incompleto). Ejecute 'recuperar'.
   [OK] metadata.cat corrupto detectado
   [OK] catalogo recuperado y el indice sigue vigente
 
@@ -82,7 +82,7 @@ PASO 6. PACK() INTERRUMPIDO Y RECUPERACION
   [OK] indice obsoleto retirado y catalogo coherente
 
 PASO 7. REINDEXACION, VERIFICACION Y CONSULTAS
-  Reindexacion ............... 321,758 registros en 54 ms
+  Reindexacion ............... 321,758 registros en 56 ms
   [OK] conteos por estacion (12), parametro (12), cuenca (3) y rango de 6 h (1,570) = recorrido secuencial
     Catalogo <-> cabeceras: OK
     Columna id       : 321,758 entradas vs 321,758 activos -> OK; 200 entradas indice->datos, 0 errores
@@ -98,14 +98,14 @@ Servidor de consultas: 8 clientes x 120 consultas, 8 hilos servidores
   Solicitudes enviadas .......... 960
   Respuestas recibidas .......... 960
   Errores de verificacion ....... 0
-  Respuestas fuera de orden ..... 742 (los clientes no esperan orden)
+  Respuestas fuera de orden ..... 705 (los clientes no esperan orden)
   Consultas por id en rango ..... 438 (aciertos 383, 87.4 %)
   Consultas por ronda (fecha) ... 265 (18,340 referencias comprobadas)
-  Latencia del servidor ......... promedio 317 us (maximo 2,119 us)
-  Tiempo de ida y vuelta ........ promedio 5,103 us (maximo 8,315 us)
-  Tiempo total (servidor + verificacion) 851 ms
+  Latencia del servidor ......... promedio 318 us (maximo 1,875 us)
+  Tiempo de ida y vuelta ........ promedio 5,113 us (maximo 8,277 us)
+  Tiempo total (servidor + verificacion) 864 ms
   RESULTADO PARCIAL: CORRECTO
-  Tiempo de la corrida ....... 853 ms
+  Tiempo de la corrida ....... 866 ms
   [OK] respuestas verificadas contra los registros en disco
 
 EVIDENCIA
