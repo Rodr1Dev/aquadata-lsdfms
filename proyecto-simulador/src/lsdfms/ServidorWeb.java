@@ -674,7 +674,8 @@ final class ServidorWeb {
         @SuppressWarnings("unchecked")
         Map<String, Object> b = (Map<String, Object>) cuerpo;
         String tipo = String.valueOf(b.getOrDefault("tipo", "")).toLowerCase();
-        int hilos = (int) num(b, "hilos", NUCLEOS, 1, 256);
+        // En benchmark "hilos" es una lista ("1,2,4"); se valida en su propio caso.
+        int hilos = tipo.equals("benchmark") ? NUCLEOS : (int) num(b, "hilos", NUCLEOS, 1, 256);
         boolean confirmado = Boolean.TRUE.equals(b.get("confirmar"));
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("hilos", hilos);

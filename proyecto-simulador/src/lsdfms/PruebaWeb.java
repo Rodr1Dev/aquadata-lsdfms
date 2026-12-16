@@ -185,6 +185,13 @@ final class PruebaWeb {
         fin = esperar();
         comprobar("COMPLETADO".equals(mapa(fin, "detalle").get("estado")), "verificador por la API: %s", mapa(fin,
                 "detalle").get("resumen"));
+        post("{\"tipo\":\"benchmark\",\"hilos\":\"1,2\",\"repeticiones\":1,\"confirmar\":true}");
+        fin = esperar();
+        List<Object> filas = lista(get("/api/benchmark"), "filas");
+        boolean iguales = filas.size() == 2;
+        for (Object f : filas) iguales &= Boolean.TRUE.equals(((Map<?, ?>) f).get("igualASerial"));
+        comprobar("COMPLETADO".equals(mapa(fin, "detalle").get("estado")) && iguales,
+                "benchmark por la API (hilos \"1,2\"): %d filas, indice paralelo = serial", filas.size());
         List<Object> hist = lista(get("/api/historial"), "operaciones");
         comprobar(hist.size() >= 5, "historial persistente con %d operaciones", hist.size());
         Map<String, Object> mon = get("/api/monitoreo");
