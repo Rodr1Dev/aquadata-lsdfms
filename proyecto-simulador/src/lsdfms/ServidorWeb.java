@@ -173,6 +173,15 @@ final class ServidorWeb {
             case "indices": return indices();
             case "consultas": return conLectura(() -> consultar(q));
             case "estaciones": return conLectura(this::estaciones);
+            case "serie":
+                return conLectura(() -> Analisis.serie(dir, largo(q, "estacion", 110), (int) largo(q, "parametro", 2),
+                        (int) largo(q, "limite", 200)));
+            case "ejemplo-indice":
+                return conLectura(() -> {
+                    infoArchivo((int) largo(q, "archivo", 1));
+                    return Analisis.ejemploIndice(dir, (int) largo(q, "archivo", 1), largo(q, "desde", 13),
+                            (int) largo(q, "n", 9), (int) largo(q, "paso", 37));
+                });
             case "operacion": return ops.estadoJson();
             case "historial": return Json.obj("operaciones", ops.historial((int) largo(q, "limite", 50)));
             case "benchmark": return benchmark();

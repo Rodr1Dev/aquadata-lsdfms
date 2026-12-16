@@ -159,6 +159,25 @@ final class PruebaWeb {
                 "total"));
         Map<String, Object> id = get("/api/consultas?campo=id&clave=" + num(primero, "id"));
         comprobar(num(id, "total") == 1, "busqueda por id exacta");
+        Map<String, Object> serie = get("/api/serie?estacion=110&parametro=2&limite=50");
+        List<Object> pts = lista(serie, "puntos");
+        boolean ordenada = pts.size() == 50;
+        for (int i = 1; i < pts.size(); i++) {
+            ordenada &= num((Map<String, Object>) pts.get(i - 1), "timestamp") < num((Map<String, Object>) pts.get(i),
+                    "timestamp");
+        }
+        comprobar(ordenada, "serie de turbidez en RJ-10: 50 mediciones en orden cronologico");
+        Map<String, Object> ej = get("/api/ejemplo-indice?archivo=1&desde=13&n=9&paso=37");
+        List<Object> ordenEst = lista(mapa(ej, "indice"), "estacion");
+        List<Object> regsEj = lista(ej, "registros");
+        boolean permutacion = ordenEst.size() == 9 && regsEj.size() == 9;
+        long previo = Long.MIN_VALUE;
+        for (Object o : ordenEst) {
+            long codigo = num((Map<String, Object>) regsEj.get((int) ((Number) o).longValue() - 1), "estacion");
+            permutacion &= codigo >= previo;
+            previo = codigo;
+        }
+        comprobar(permutacion, "ejemplo DATA -> INDEX: la columna estacion ordena las 9 posiciones");
 
         titulo("5. PURGA LOGICA Y PACK");
         post("{\"tipo\":\"purgar\",\"criterio\":\"estacion\",\"valor\":110,\"confirmar\":true}");

@@ -3,10 +3,11 @@
 // AquaData LSDFMS: interfaz conectada a la API real (/api/...). No hay datos de demostración:
 // todo lo que se muestra sale del backend o se indica como no disponible.
 
-const estado = { esquema: null, estaciones: null, operacion: null, temporizador: null, vista: null, refresco: null, secuencia: 0 };
+const estado = { esquema: null, estaciones: null, operacion: null, temporizador: null, vista: null, refresco: null, secuencia: 0, cpu: [] };
 
 const VISTAS = {
   inicio: ['Inicio', 'Estado del repositorio de monitoreo del río Rímac'],
+  como: ['Cómo funciona', 'Los esquemas del enunciado (Data, Index, MetaData, Registro K, DATA → INDEX) con los datos reales'],
   mediciones: ['Mediciones', 'Consultas por índice sobre la bitácora de calidad del agua'],
   estaciones: ['Puntos de muestreo', 'Estaciones a lo largo del cauce, de la cabecera a la desembocadura'],
   archivos: ['Archivos F1..Fn', 'Componentes del LSDFMS: ranuras de acceso directo y metadatos'],
@@ -96,6 +97,8 @@ async function sondearOperacion() {
     pintarOperacion(op);
     if (op.activa) siguiente = 1000;
     if (antes && antes.activa && !op.activa) {
+      const d = op.detalle;
+      if (d) avisar(d.estado === 'COMPLETADO' ? d.resumen || `${d.tipo} completado` : `${d.tipo} falló: ${d.error}`, d.estado === 'COMPLETADO' ? 'ok' : 'error');
       estado.esquema = null;
       estado.estaciones = null;
       if (estado.vista) mostrar(location.hash.slice(1) || 'inicio');
@@ -156,7 +159,7 @@ async function lanzar(cuerpo, aviso) {
     location.hash = '#procesamiento';
     sondearOperacion();
   } catch (e) {
-    alert(e.message);
+    avisar(e.message, 'error');
   }
 }
 
@@ -275,7 +278,13 @@ async function vMediciones(v, params) {
       </form>
       <p class="tenue" style="margin:.7rem 0 0">Cada consulta hace búsqueda binaria en la columna del índice (≈ log₂ N lecturas) y lee los registros por acceso directo. Los eliminados lógicamente se omiten.</p>
     </section>
-    <section class="panel" id="c-resultado"><p class="vacio">Elija un campo y consulte.</p></section>`;
+    <section class="panel" id="c-resultado"><p class="vacio">Elija un campo y consulte.</p></section>
+    ${panelSerie(esq, params.get('serie') || params.get('clave') || 110, params.get('parametro') || 2)}`;
+  $('#f-serie').addEventListener('submit', (e) => {
+    e.preventDefault();
+    cargarSerie(e.target);
+  });
+  cargarSerie($('#f-serie'));
   const valor = () => {
     const c = $('#c-campo').value;
     const caja = $('#c-valor');
@@ -352,6 +361,10 @@ async function vEstaciones(v) {
   const pts = r.estaciones.map((e, i) => `${30 + i * (620 / (r.estaciones.length - 1))},${150 - (130 * e.altitud) / max}`);
   v.innerHTML = `
     <section class="panel">
+      <h2>Mapa del cauce</h2>
+      ${mapaEstaciones(r.estaciones)}
+    </section>
+    <section class="panel">
       <h2>Perfil del cauce</h2>
       <div class="grafico"><svg viewBox="0 0 680 175" role="img" aria-label="Altitud de cada estación aguas abajo">
         <polygon points="30,150 ${pts.join(' ')} 650,150" fill="var(--agua-claro)"></polygon>
@@ -370,7 +383,7 @@ async function vEstaciones(v) {
         <p class="tenue">${esc(e.distrito)} · ${esc(e.cuencaNombre)} · ${n(e.altitud)} msnm</p>
         <p>${esc(e.descripcion)}</p>
         <p class="num">${e.registros === null || e.registros === undefined ? 'Registros: requiere índice' : `${n(e.registros)} registros en la bitácora`}</p>
-        <a href="#mediciones?campo=estacion&clave=${e.codigo}">Ver mediciones</a>
+        <a href="#mediciones?campo=estacion&clave=${e.codigo}&serie=${e.codigo}">Ver mediciones y serie</a>
       </article>`).join('')}
     </div>`;
 }
@@ -575,6 +588,8 @@ async function vProcesamiento(v) {
 async function vMonitoreo(v) {
   const m = await api('/api/monitoreo');
   const porc = (x) => (x === null || x === undefined ? 'No disponible' : `${(x * 100).toFixed(0)} %`);
+  estado.cpu.push({ t: Date.now(), cpuSistema: m.cpuSistema, cpuProceso: m.cpuProceso });
+  if (estado.cpu.length > 90) estado.cpu.shift();
   v.innerHTML = `
     <div class="rejilla k">
       ${kpi('CPU del sistema', porc(m.cpuSistema), `${m.nucleos} núcleos lógicos`)}
@@ -584,6 +599,10 @@ async function vMonitoreo(v) {
       ${kpi('Disco libre', `${n(Math.round(m.discoLibreMB / 1024))} GB`, `de ${n(Math.round(m.discoTotalMB / 1024))} GB`)}
       ${kpi('Carga del sistema', m.cargaSistema === null ? 'No expuesta' : m.cargaSistema.toFixed(2), m.cargaSistema === null ? 'el SO no la publica' : 'promedio 1 min')}
     </div>
+    <section class="panel">
+      <h2>CPU en los últimos minutos</h2>
+      ${graficoHistorial(estado.cpu)}
+    </section>
     <div class="rejilla dos">
       <section class="panel">
         <h2>Hilos de AquaData ahora</h2>
@@ -715,10 +734,350 @@ async function vConfiguracion(v) {
     </section>`;
 }
 
+// ------------------------------------------------------------------ cómo funciona
+
+// Colores de los campos indexados (mismos en DATA, INDEX y las barras de bytes).
+const COLOR_CAMPO = { id: '#cfe3f5', estacion: '#f6d6c3', parametro: '#d4edc4', fecha: '#e8dcf3', cuenca: '#f3ecc0' };
+
+async function vComo(v) {
+  const [arch, idx, cfg] = await Promise.all([api('/api/archivos'), api('/api/indices'), api('/api/config')]);
+  if (!arch.archivos.length) {
+    v.innerHTML = '<div class="panel vacio">Genere la bitácora en Procesamiento para ver los conceptos con datos reales.</div>';
+    return;
+  }
+  const primero = arch.archivos[0];
+  v.innerHTML = `
+    <p class="intro">Esta página reproduce los esquemas del enunciado del trabajo con los datos reales del repositorio: cada número sale de los archivos <span class="mono">F001…F${String(arch.archivos.length).padStart(3, '0')}</span>, de <span class="mono">indice.idx</span> y de <span class="mono">metadata.cat</span>.</p>
+    <section class="panel">
+      <h2>1. El LSDFMS: Data, Index y MetaData</h2>
+      ${diagramaLsdfms(arch, idx)}
+      <p class="tenue">El enunciado dibuja un índice por archivo (I1…IN). Siguiendo la indicación del docente ("un solo índice, cada índice un hilo"), AquaData guarda un único <span class="mono">indice.idx</span> con una columna por campo; cada columna referencia registros de todos los archivos mediante (archivo, offset).</p>
+    </section>
+    <section class="panel">
+      <h2>2. Acceso directo al Registro K</h2>
+      <form class="fila" id="f-k">
+        <label>Archivo <select name="archivo">${arch.archivos.map((a) => `<option value="${a.num}">${esc(a.nombre)}</option>`).join('')}</select></label>
+        <label>Registro K <input type="number" name="pos" min="1" max="${primero.total}" value="16"></label>
+        <button class="boton">Ir al registro</button>
+      </form>
+      <div id="k-vista" class="separado"></div>
+    </section>
+    <section class="panel">
+      <h2>3. Registros y campos de longitud variable</h2>
+      <p>Un registro ocupa una ranura de <strong>${cfg.anchoRanura} bytes</strong>, el máximo que admite el esquema. Su longitud real depende del tipo (medición, ficha de estación o alerta) y del largo de sus textos. Lo que sobra es relleno: el "desperdicio" que permite calcular la posición de cualquier registro.</p>
+      <div id="variables"><p class="cargando">Leyendo registros…</p></div>
+    </section>
+    <section class="panel">
+      <h2>4. DATA → INDEX</h2>
+      <p>El índice no copia los datos: para cada campo guarda las posiciones de los registros ordenadas por el valor de ese campo. Aquí, 9 registros reales de un archivo y el orden que INDEX() produce para cada columna, calculado en el servidor con el mismo merge sort del motor.</p>
+      <form class="fila" id="f-ej">
+        <label>Archivo <select name="archivo">${arch.archivos.map((a) => `<option value="${a.num}">${esc(a.nombre)}</option>`).join('')}</select></label>
+        <label>Desde la posición <input type="number" name="desde" min="1" value="13"></label>
+        <label>Salto entre registros <input type="number" name="paso" min="1" value="37"></label>
+        <button class="boton">Recalcular</button>
+      </form>
+      <div id="ej-indice" class="separado"></div>
+    </section>
+    <section class="panel">
+      <h2>5. INDEX() y PACK() en paralelo</h2>
+      ${diagramaParalelo(arch, cfg)}
+    </section>`;
+
+  const verK = async (archivo, pos) => {
+    const caja = $('#k-vista');
+    try {
+      const desde = Math.max(0, pos - 4);
+      const [d, r] = await Promise.all([
+        api(`/api/archivos/${archivo}/registros?desde=${desde}&limite=7`),
+        api(`/api/registro?archivo=${archivo}&pos=${pos}`),
+      ]);
+      caja.innerHTML = `${cintaRanuras(d.registros, pos, d.archivo.anchoRanura)}
+        <div class="formula mono">${esc(r.formula)}</div>
+        ${tablaRegistros([r.registro], true)}`;
+    } catch (e) {
+      caja.innerHTML = error(e);
+    }
+  };
+  $('#f-k').addEventListener('submit', (e) => {
+    e.preventDefault();
+    verK(Number(e.target.archivo.value), Number(e.target.pos.value));
+  });
+  verK(1, 16);
+
+  const verEjemplo = async (f) => {
+    const caja = $('#ej-indice');
+    try {
+      const d = await api(`/api/ejemplo-indice?${new URLSearchParams(f)}&n=9`);
+      caja.innerHTML = tablaDataIndex(d);
+    } catch (e) {
+      caja.innerHTML = error(e);
+    }
+  };
+  $('#f-ej').addEventListener('submit', (e) => {
+    e.preventDefault();
+    verEjemplo(new FormData(e.target));
+  });
+  verEjemplo(new FormData($('#f-ej')));
+
+  try {
+    const muestra = await api('/api/archivos/1/registros?desde=0&limite=200');
+    const tipos = {};
+    muestra.registros.forEach((r) => { if (!tipos[r.tipo]) tipos[r.tipo] = r; });
+    $('#variables').innerHTML = ['ESTACION', 'MEDICION', 'ALERTA'].filter((t) => tipos[t])
+      .map((t) => barraCampos(tipos[t], cfg.anchoRanura)).join('') + leyendaCampos();
+  } catch (e) {
+    $('#variables').innerHTML = error(e);
+  }
+}
+
+function diagramaLsdfms(arch, idx) {
+  const lista = arch.archivos;
+  const visibles = lista.length > 8 ? [...lista.slice(0, 5), null, ...lista.slice(-2)] : lista;
+  const caja = (a) => (a ? `<div class="bloque" title="${esc(a.nombre)}: ${n(a.total)} ranuras">
+      <span class="mono">${esc(a.nombre.replace('.dat', ''))}</span><small>${mb(a.tamano)}</small></div>`
+    : '<div class="bloque vacio-bloque">…</div>');
+  return `<div class="lsdfms">
+      <div class="lsdfms-capas">
+        <div class="capa"><span class="capa-nombre">Data</span><div class="bloques">${visibles.map(caja).join('')}</div></div>
+        <div class="capa"><span class="capa-nombre">Index</span><div class="bloques">${idx.indices.map((c) => `<div class="bloque" style="background:${COLOR_CAMPO[c.campo]}" title="${esc(c.proposito)}">
+            <span class="mono">${esc(c.campo)}</span><small>${n(c.entradas)}</small></div>`).join('')}</div></div>
+      </div>
+      <div class="flecha-doble" aria-hidden="true">⟷</div>
+      <div class="metadata-caja">
+        <strong>MetaData</strong>
+        <span class="mono">metadata.cat</span>
+        <ul>
+          <li>esquema de 3 tipos de registro</li>
+          <li>${n(lista.length)} archivos · ${n(arch.totalRegistros)} registros</li>
+          <li>relleno ${pct(arch.totalRelleno, arch.totalTamano)} · generación ${idx.generacionDatos}</li>
+          <li>índice ${idx.completos ? 'vigente' : 'pendiente'} (${mb(idx.tamanoArchivo)})</li>
+        </ul>
+      </div>
+    </div>`;
+}
+
+function cintaRanuras(regs, k, ancho) {
+  return `<div class="cinta" role="img" aria-label="Ranuras vecinas del registro ${k}">
+      <div class="ranura-extremo">…</div>
+      ${regs.map((r) => {
+        const pos = r.ubicacion.posicion;
+        const util = Math.round((100 * r.longitud) / ancho);
+        return `<div class="ranura ${pos === k ? 'ranura-k' : ''} ${r.marca === 'ELIMINADO' ? 'ranura-eliminada' : ''}" title="${esc(r.resumen)}">
+            <div class="ranura-uso"><span style="width:${util}%"></span></div>
+            <strong>${pos === k ? `Registro K = ${n(pos)}` : `#${n(pos)}`}</strong>
+            <small>${esc(r.tipo)} · ${r.longitud} B</small>
+            <small class="mono">@${n(r.ubicacion.offset)}</small>
+          </div>`;
+      }).join('')}
+      <div class="ranura-extremo">…</div>
+    </div>
+    <p class="tenue">Cada ranura mide ${ancho} bytes; la parte coloreada es el registro real y el resto es relleno. Para llegar al registro K no se recorre el archivo: se hace un único seek.</p>`;
+}
+
+const UTF8 = new TextEncoder();
+const bytesCadena = (s) => 2 + UTF8.encode(s ?? '').length;
+
+function camposRegistro(r) {
+  const comun = [['longitud', 4], ['tipo', 1], ['marca', 1], ['id', 8], ['estacion', 8], ['fecha', 8], ['parametro', 4], ['cuenca', 4]];
+  const d = r.detalle;
+  if (r.tipo === 'MEDICION') {
+    return [...comun, ['valor', 8], ['nivel', 1], ['unidad', bytesCadena(d.unidad)], ['metodo', bytesCadena(d.metodo)], ['observacion', bytesCadena(d.observacion)]];
+  }
+  if (r.tipo === 'ESTACION') {
+    return [...comun, ['altitud', 4], ['latitud', 4], ['longitud geo.', 4], ['nombre', bytesCadena(d.nombre)], ['distrito', bytesCadena(d.distrito)], ['descripcion', bytesCadena(d.descripcion)]];
+  }
+  return [...comun, ['nivel', 1], ['mensaje', bytesCadena(d.mensaje)], ['accion', bytesCadena(d.accion)]];
+}
+
+function colorSegmento(nombre, i) {
+  if (COLOR_CAMPO[nombre]) return COLOR_CAMPO[nombre];
+  if (['longitud', 'tipo', 'marca'].includes(nombre)) return '#c9d6d0';
+  return i % 2 ? '#9fd8c6' : '#7cc7b2';
+}
+
+function barraCampos(r, ancho) {
+  const campos = camposRegistro(r);
+  const usados = campos.reduce((s, c) => s + c[1], 0);
+  return `<div class="registro-var">
+      <div class="registro-var-titulo"><strong>${esc(r.tipo)}</strong> <span class="tenue">${esc(r.resumen)}</span>
+        <span class="num tenue">${r.longitud} B útiles + ${ancho - r.longitud} B de relleno</span></div>
+      <div class="segmentos">
+        ${campos.map(([nom, b], i) => `<span style="flex:${b};background:${colorSegmento(nom, i)}" title="${esc(nom)}: ${b} bytes"><em>${b >= 8 ? esc(nom) : ''}</em></span>`).join('')}
+        <span class="relleno" style="flex:${ancho - r.longitud}" title="relleno: ${ancho - r.longitud} bytes"><em>relleno</em></span>
+      </div>
+      ${usados !== r.longitud ? `<p class="aviso atencion">La suma de campos (${usados}) no coincide con la longitud (${r.longitud}).</p>` : ''}
+    </div>`;
+}
+
+function leyendaCampos() {
+  return `<div class="leyenda">
+      <span><i style="background:#c9d6d0"></i>control (longitud, tipo, marca)</span>
+      ${Object.entries(COLOR_CAMPO).map(([k, c]) => `<span><i style="background:${c}"></i>${k} (indexado)</span>`).join('')}
+      <span><i style="background:#7cc7b2"></i>carga útil variable</span>
+      <span><i class="i-relleno"></i>relleno de la ranura</span>
+    </div>`;
+}
+
+function tablaDataIndex(d) {
+  const col = ['id', 'estacion', 'parametro', 'fecha', 'cuenca'];
+  const valor = (r, c) => ({ id: r.id, estacion: r.estacionNombre.slice(0, 5), parametro: r.parametroNombre, fecha: r.fecha.slice(5, 16), cuenca: r.cuencaNombre.replace('Cuenca ', '') }[c]);
+  return `<div class="data-index">
+      <div class="tabla">
+        <table class="tabla-data">
+          <caption>DATA · ${esc(d.archivoNombre)}, posiciones ${n(d.desde)}, ${n(d.desde + d.paso)}, …</caption>
+          <thead><tr><th class="d">Pos.</th>${col.map((c) => `<th style="background:${COLOR_CAMPO[c]}">${c}</th>`).join('')}</tr></thead>
+          <tbody>${d.registros.map((r) => `<tr><td class="d num"><strong>${r.pos}</strong> →</td>
+            ${col.map((c) => `<td style="background:${COLOR_CAMPO[c]}" class="${c === 'id' ? 'mono' : ''}">${esc(valor(r, c))}</td>`).join('')}</tr>`).join('')}</tbody>
+        </table>
+      </div>
+      <div class="tabla">
+        <table class="tabla-index">
+          <caption>INDEX (posiciones ordenadas por cada campo)</caption>
+          <thead><tr>${col.map((c) => `<th style="background:${COLOR_CAMPO[c]}">${c}</th>`).join('')}</tr></thead>
+          <tbody>${d.registros.map((_, i) => `<tr>${col.map((c) => `<td style="background:${COLOR_CAMPO[c]}" class="num">${d.indice[c][i]}</td>`).join('')}</tr>`).join('')}</tbody>
+        </table>
+      </div>
+    </div>
+    <p class="tenue">Lectura: la primera fila del INDEX dice qué registro tiene el menor valor en cada campo. En la columna <span class="mono">id</span> el orden coincide con el físico porque los ids se asignan al escribir. En el repositorio, cada entrada guarda además el archivo y el offset (16 bytes), y la búsqueda binaria sobre la columna da acceso en tiempo logarítmico.</p>`;
+}
+
+function diagramaParalelo(arch, cfg) {
+  const tramos = arch.archivos.reduce((s, a) => s + Math.ceil(a.total / cfg.ranurasPorTarea), 0);
+  return `<div class="fases">
+      <div class="fase">
+        <h3>INDEX · fase 1, paralelismo de datos</h3>
+        <p>${n(arch.totalRegistros)} ranuras divididas en <strong>${n(tramos)} tramos</strong> de ${n(cfg.ranurasPorTarea)}. Los hilos <span class="mono">index-1…index-${cfg.hilosPorDefecto}</span> toman tramos de una cola sincronizada y producen 5 runs ordenados cada uno.</p>
+        <div class="fila-chips">${Array.from({ length: Math.min(tramos, 24) }, (_, i) => `<span class="chip">T${i + 1}</span>`).join('')}${tramos > 24 ? '<span class="chip">…</span>' : ''}</div>
+      </div>
+      <div class="fase">
+        <h3>INDEX · fase 2, paralelismo funcional</h3>
+        <p>Un hilo por índice fusiona sus runs (mezcla de k vías) y escribe su columna en una región propia de <span class="mono">indice.idx</span>.</p>
+        <div class="fila-chips">${['id', 'estacion', 'parametro', 'fecha', 'cuenca'].map((c) => `<span class="chip" style="background:${COLOR_CAMPO[c]}">indice-${c}</span>`).join('')}</div>
+      </div>
+      <div class="fase">
+        <h3>PACK · un hilo por archivo</h3>
+        <p>Cada hilo copia solo las ranuras activas de su archivo a un temporal; luego un journal confirma y los temporales reemplazan a los originales. Si algo se corta, la recuperación termina o revierte.</p>
+        <div class="fila-chips">${arch.archivos.slice(0, 12).map((a) => `<span class="chip">pack · ${esc(a.nombre.replace('.dat', ''))}</span>`).join('')}</div>
+      </div>
+    </div>
+    <p><a href="#reportes">Ver el benchmark serial vs paralelo</a> · <a href="#monitoreo">Ver los hilos en ejecución</a></p>`;
+}
+
+// ------------------------------------------------------------------ gráficos de dominio
+
+const COLOR_NIVEL = ['#2f7d4f', '#2a8c7e', '#b7791f', '#b3412e'];
+const NOMBRE_NIVEL = ['OPTIMO', 'VIGILANCIA', 'ALERTA', 'EMERGENCIA'];
+
+function panelSerie(esq, estacion, parametro) {
+  return `<section class="panel">
+      <h2>Serie temporal por estación y parámetro</h2>
+      <form class="fila" id="f-serie">
+        <label>Estación <select name="estacion">${opcionesEstaciones(estacion)}</select></label>
+        <label>Parámetro <select name="parametro">${esq.parametros.filter((p) => p.codigo > 0).map((p) => `<option value="${p.codigo}" ${String(p.codigo) === String(parametro) ? 'selected' : ''}>${esc(p.nombre)}</option>`).join('')}</select></label>
+        <label>Mediciones <select name="limite"><option>100</option><option selected>200</option><option>500</option></select></label>
+        <button class="boton">Graficar</button>
+      </form>
+      <div id="serie" class="separado"><p class="cargando">Leyendo la serie…</p></div>
+    </section>`;
+}
+
+async function cargarSerie(form) {
+  const caja = $('#serie');
+  if (!caja) return;
+  try {
+    const d = await api(`/api/serie?${new URLSearchParams(new FormData(form))}`);
+    caja.innerHTML = graficoSerie(d);
+  } catch (e) {
+    caja.innerHTML = error(e) + (e.status === 409 ? '<p><a href="#indices">Ver estado del índice</a></p>' : '');
+  }
+}
+
+function graficoSerie(d) {
+  const p = d.puntos;
+  if (!p.length) return '<p class="vacio">No hay mediciones activas de este parámetro en la estación.</p>';
+  const W = 760, H = 280, L = 56, R = 16, T = 14, B = 42;
+  const valores = p.map((x) => x.valor);
+  const umbrales = d.lineas.map((l) => l.valor);
+  let min = Math.min(...valores), max = Math.max(...valores);
+  // Se muestran los umbrales cercanos al rango observado, no los que lo aplastarían.
+  umbrales.forEach((u) => { if (u <= max * 1.6 && u >= min / 1.6) { min = Math.min(min, u); max = Math.max(max, u); } });
+  const margen = (max - min || Math.abs(max) || 1) * 0.08;
+  min -= margen;
+  max += margen;
+  const X = (i) => L + ((W - L - R) * i) / Math.max(1, p.length - 1);
+  const Y = (val) => T + ((H - T - B) * (max - val)) / (max - min);
+  const fmtV = (val) => (Math.abs(val) < 0.1 && val !== 0 ? val.toFixed(4) : val.toFixed(Math.abs(val) < 10 ? 2 : 0));
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => min + (max - min) * f);
+  const etiquetasX = [0, Math.floor(p.length / 2), p.length - 1];
+  const conteo = [0, 0, 0, 0];
+  p.forEach((x) => { conteo[x.nivel] += 1; });
+  return `<div class="grafico"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(d.parametroNombre)} en ${esc(d.estacionNombre)}">
+      ${ticks.map((t) => `<line x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(--borde)"></line>
+        <text x="${L - 6}" y="${Y(t) + 4}" text-anchor="end">${fmtV(t)}</text>`).join('')}
+      ${d.lineas.filter((l) => l.valor >= min && l.valor <= max).map((l) => `<line x1="${L}" x2="${W - R}" y1="${Y(l.valor)}" y2="${Y(l.valor)}" stroke="${COLOR_NIVEL[l.nivel + 1] || COLOR_NIVEL[3]}" stroke-dasharray="5 4" stroke-width="1.4"><title>Umbral ${NOMBRE_NIVEL[l.nivel]}: ${fmtV(l.valor)} ${esc(d.unidad)}</title></line>`).join('')}
+      <polyline fill="none" stroke="var(--bosque)" stroke-width="1.6" points="${p.map((x, i) => `${X(i)},${Y(x.valor)}`).join(' ')}"></polyline>
+      ${p.map((x, i) => (x.nivel > 0 || p.length <= 120 ? `<circle cx="${X(i)}" cy="${Y(x.valor)}" r="${x.nivel > 1 ? 3.6 : 2.4}" fill="${COLOR_NIVEL[x.nivel]}"><title>${esc(x.fecha)}: ${fmtV(x.valor)} ${esc(d.unidad)} (${NOMBRE_NIVEL[x.nivel]})</title></circle>` : '')).join('')}
+      ${etiquetasX.map((i) => `<text x="${X(i)}" y="${H - 18}" text-anchor="${i === 0 ? 'start' : i === p.length - 1 ? 'end' : 'middle'}">${esc(p[i].fecha.slice(0, 16))}</text>`).join('')}
+      <text x="${L}" y="${H - 2}">${esc(d.unidad)}</text>
+    </svg></div>
+    <div class="leyenda">
+      ${NOMBRE_NIVEL.map((nom, i) => `<span><i style="background:${COLOR_NIVEL[i]}"></i>${nom}: ${n(conteo[i])}</span>`).join('')}
+      <span>— — umbrales operativos (${esc(d.umbral)})</span>
+    </div>
+    <p class="tenue">${n(p.length)} mediciones más recientes de ${esc(d.parametroNombre)} en ${esc(d.estacionNombre)}, leídas desde la columna <span class="mono">estacion</span> del índice (${n(d.examinados)} registros examinados de ${n(d.registrosEstacion)}, ${ms(d.ms)}).</p>`;
+}
+
+function mapaEstaciones(lista) {
+  const W = 760, H = 330, M = 46;
+  const lats = lista.map((e) => e.latitud), lons = lista.map((e) => e.longitud);
+  const minLat = Math.min(...lats), maxLat = Math.max(...lats), minLon = Math.min(...lons), maxLon = Math.max(...lons);
+  const esc_ = Math.min((W - 2 * M) / (maxLon - minLon), (H - 2 * M) / (maxLat - minLat));
+  const X = (lon) => M + (lon - minLon) * esc_;
+  const Y = (lat) => M + (maxLat - lat) * esc_;
+  const colorCuenca = { 1: 'var(--bosque)', 2: 'var(--agua)', 3: '#5b8fa8' };
+  const rio = lista.map((e) => `${X(e.longitud)},${Y(e.latitud)}`).join(' ');
+  return `<div class="grafico mapa"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Ubicación de las estaciones sobre el cauce del Rímac">
+      <polyline points="${rio}" fill="none" stroke="#9fd3e6" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"></polyline>
+      <polyline points="${rio}" fill="none" stroke="#5fb4d4" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></polyline>
+      <text x="8" y="${H - 10}" text-anchor="start">← Océano Pacífico</text>
+      ${lista.map((e, i) => `<a href="#mediciones?campo=estacion&clave=${e.codigo}&serie=${e.codigo}">
+          <circle cx="${X(e.longitud)}" cy="${Y(e.latitud)}" r="7" fill="${colorCuenca[e.cuenca]}" stroke="#fff" stroke-width="2"><title>${esc(e.nombre)} · ${esc(e.distrito)} · ${n(e.altitud)} msnm</title></circle>
+          <text x="${X(e.longitud)}" y="${Y(e.latitud) + (i % 2 ? 22 : -12)}" text-anchor="middle" class="etiqueta-mapa">${esc(e.nombre.slice(0, 5))}</text></a>`).join('')}
+    </svg></div>
+    <div class="leyenda"><span><i style="background:var(--bosque)"></i>Cuenca Alta</span><span><i style="background:var(--agua)"></i>Cuenca Media</span><span><i style="background:#5b8fa8"></i>Cuenca Baja</span><span>Coordenadas referenciales; clic en un punto para ver sus mediciones</span></div>`;
+}
+
+function graficoHistorial(hist) {
+  if (hist.length < 2) return '<p class="tenue">Reuniendo muestras…</p>';
+  const W = 760, H = 170, L = 36, R = 10, T = 10, B = 22;
+  const X = (i) => L + ((W - L - R) * i) / (hist.length - 1);
+  const Y = (v) => T + (H - T - B) * (1 - v);
+  const linea = (k, color) => `<polyline fill="none" stroke="${color}" stroke-width="2" points="${hist.map((h, i) => (h[k] === null ? '' : `${X(i)},${Y(h[k])}`)).join(' ')}"></polyline>`;
+  return `<div class="grafico"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Uso de CPU en los últimos segundos">
+      ${[0, 0.5, 1].map((t) => `<line x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(--borde)"></line><text x="${L - 5}" y="${Y(t) + 4}" text-anchor="end">${t * 100}%</text>`).join('')}
+      ${linea('cpuSistema', 'var(--agua)')}${linea('cpuProceso', 'var(--bosque)')}
+      <text x="${L}" y="${H - 4}">hace ${Math.round((hist[hist.length - 1].t - hist[0].t) / 1000)} s</text><text x="${W - R}" y="${H - 4}" text-anchor="end">ahora</text>
+    </svg></div>
+    <div class="leyenda"><span><i style="background:var(--agua)"></i>CPU del sistema</span><span><i style="background:var(--bosque)"></i>CPU de la JVM de AquaData</span><span>Lance INDEX o PACK y observe el salto</span></div>`;
+}
+
+// ------------------------------------------------------------------ avisos
+
+function avisar(texto, tipo = 'ok') {
+  const cont = $('#avisos');
+  const div = document.createElement('div');
+  div.className = `toast toast-${tipo}`;
+  div.setAttribute('role', tipo === 'error' ? 'alert' : 'status');
+  div.textContent = texto;
+  cont.append(div);
+  setTimeout(() => div.classList.add('saliendo'), 5200);
+  setTimeout(() => div.remove(), 5600);
+}
+
 // ------------------------------------------------------------------ navegación
 
 const RENDER = {
-  inicio: vInicio, mediciones: vMediciones, estaciones: vEstaciones, archivos: vArchivos, indices: vIndices,
+  inicio: vInicio, como: vComo, mediciones: vMediciones, estaciones: vEstaciones, archivos: vArchivos, indices: vIndices,
   procesamiento: vProcesamiento, monitoreo: vMonitoreo, reportes: vReportes, configuracion: vConfiguracion,
 };
 
