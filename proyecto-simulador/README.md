@@ -56,9 +56,9 @@ Todos aceptan `--dir <carpeta>` (por defecto `datos`, o la variable `AQUADATA_DI
 - **INDEX().** Un solo archivo `indice.idx` con una columna por campo (`id`, `estacion`, `parametro`, `fecha`, `cuenca`), como la matriz `P[i][k]` de `DataIndex.java`. Fase 1, paralelismo de datos: hilos `index-N` procesan tramos de ranuras y producen runs ordenados. Fase 2, paralelismo funcional: un hilo por índice (`indice-id`, `indice-estacion`, …) fusiona sus runs y escribe su columna. Las consultas hacen búsqueda binaria en disco (≈ log₂ N lecturas).
 - **Eliminación lógica y PACK().** Purgar marca registros sin moverlos. PACK copia las ranuras activas a temporales en paralelo (un hilo por archivo), escribe un journal y reemplaza los originales; si el proceso se corta, `recuperar` (o el arranque del servidor) lo completa o lo revierte. Después se reindexa.
 - **Metadatos.** `metadata.cat` describe esquema, archivos (incluido el relleno) e índice; se escribe de forma atómica y se reconstruye desde las cabeceras si falta.
-- **Interfaz web.** Inicio, Mediciones, Puntos de muestreo, Archivos, Índices, Procesamiento (con progreso y log por hilo), Monitoreo, Reportes e historial, Configuración. Todo lo que muestra sale de la API.
+- **Interfaz web.** Inicio, Cómo funciona (los esquemas del enunciado con datos reales: Data/Index/MetaData, registro K, DATA → INDEX), Mediciones con series temporales y umbrales, Puntos de muestreo con mapa del cauce, Archivos, Índices, Procesamiento (con progreso y log por hilo), Monitoreo con historial de CPU, Reportes e historial, Configuración. Todo lo que muestra sale de la API.
 
-Detalles: `docs/MODELO_DATOS.md` (formatos), `docs/CONTRATO_API.md` (API), `docs/INFORME_FINAL.md` (diseño, paralelismo y resultados), `docs/DESPLIEGUE_CLOUD.md` (despliegue).
+La documentación completa del proyecto está en `docs/Documentacion_AquaData_LSDFMS.docx` (y su versión PDF). Detalles técnicos: `docs/MODELO_DATOS.md` (formatos), `docs/CONTRATO_API.md` (API), `docs/INFORME_FINAL.md` (diseño, paralelismo y resultados), `docs/DESPLIEGUE_CLOUD.md` (despliegue).
 
 ## Pruebas E2E y evidencia
 
