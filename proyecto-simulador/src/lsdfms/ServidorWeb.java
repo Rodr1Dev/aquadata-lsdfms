@@ -40,9 +40,13 @@ final class ServidorWeb {
     private static final DateTimeFormatter LOCAL =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(Dominio.LIMA);
     private static final int NUCLEOS = Runtime.getRuntime().availableProcessors();
+    private static final String[] CPU = leerCpu();
+    /** Muestras de CPU cada 2 s durante los ultimos 6 minutos: {epoch ms, sistema, proceso}. */
+    private static final int MUESTRAS_CPU = 180;
 
-    private final Path dir, resultados, web;
+    private final Path dir, resultados, web, dirBenchmark;
     private final String host, token, entorno;
+    private final java.util.ArrayDeque<double[]> historialCpu = new java.util.ArrayDeque<>();
     private final int puerto;
     private final Operaciones ops;
     private volatile int puertoReal;
@@ -76,6 +80,8 @@ final class ServidorWeb {
         this.web = Paths.get(o.getOrDefault("web", env("AQUADATA_WEB", "web"))).toAbsolutePath().normalize();
         this.token = env("AQUADATA_TOKEN", null);
         this.entorno = env("AQUADATA_ENTORNO", null);
+        String bench = env("AQUADATA_BENCH_DIR", null);
+        this.dirBenchmark = bench == null ? null : Paths.get(bench);
         this.ops = new Operaciones(resultados);
     }
 
@@ -105,6 +111,7 @@ final class ServidorWeb {
         s.puertoReal = http.getAddress().getPort();
         http.createContext("/", s::manejar);
         http.start();
+        s.muestrearCpu();
         Consola.log("AquaData LSDFMS escuchando en http://%s:%d  (datos: %s, resultados: %s, interfaz: %s%s)", s.host,
                 http.getAddress().getPort(), dir.toAbsolutePath(), s.resultados.toAbsolutePath(), s.web,
                 s.token != null ? ", operaciones protegidas con AQUADATA_TOKEN" : "");
@@ -125,14 +132,14 @@ final class ServidorWeb {
                 if (metodo.equals("POST") && ruta.equals("/api/operaciones")) {
                     json(ex, 202, lanzar(ex));
                 } else if (!metodo.equals("GET")) {
-                    throw new ErrorHttp(405, "Metodo " + metodo + " no permitido en " + ruta);
+                    throw new ErrorHttp(405, "Método " + metodo + " no permitido en " + ruta);
                 } else {
                     json(ex, 200, api(ruta, q));
                 }
             } else if (metodo.equals("GET") || metodo.equals("HEAD")) {
                 estatico(ex, ruta);
             } else {
-                throw new ErrorHttp(405, "Metodo no permitido");
+                throw new ErrorHttp(405, "Método no permitido");
             }
         } catch (ErrorHttp e) {
             Map<String, Object> cuerpo = Json.obj("error", e.getMessage());
@@ -201,8 +208,8 @@ final class ServidorWeb {
         Lock lock = Operaciones.CANDADO.readLock();
         if (!lock.tryLock(2, TimeUnit.SECONDS)) {
             Operaciones.Operacion op = ops.enCurso();
-            throw new ErrorHttp(409, "Hay una operacion " + (op != null ? op.tipo : "") + " modificando el repositorio;"
-                    + " la consulta estara disponible al terminar", Json.obj("operacion", ops.estadoJson()));
+            throw new ErrorHttp(409, "Hay una operación " + (op != null ? op.tipo : "") + " modificando el repositorio;"
+                    + " la consulta estará disponible al terminar", Json.obj("operacion", ops.estadoJson()));
         }
         try {
             return l.leer();
@@ -373,10 +380,10 @@ final class ServidorWeb {
     }
 
     private static final String[][] PROPOSITO = {
-        {"primaria unica", "Ficha de un registro por su id"},
+        {"primaria única", "Ficha de un registro por su id"},
         {"secundaria", "Historial de un punto de muestreo"},
-        {"secundaria", "Mediciones de un parametro (0 = fichas de estacion)"},
-        {"secundaria ordenada", "Que se midio en un rango de fechas"},
+        {"secundaria", "Mediciones de un parámetro (0 = fichas de estación)"},
+        {"secundaria ordenada", "Qué se midió en un rango de fechas"},
         {"secundaria", "Registros de la Cuenca Alta, Media o Baja"},
     };
 
@@ -410,7 +417,7 @@ final class ServidorWeb {
 
     private Map<String, Object> consultar(Map<String, String> q) throws IOException {
         String nombre = q.get("campo");
-        if (nombre == null) throw new IllegalArgumentException("Falta el parametro campo");
+        if (nombre == null) throw new IllegalArgumentException("Falta el parámetro campo");
         int campo = Formato.campo(nombre);
         int limite = (int) largo(q, "limite", 50);
         if (limite < 1 || limite > 200) throw new IllegalArgumentException("limite debe estar entre 1 y 200");
@@ -430,21 +437,24 @@ final class ServidorWeb {
                 desde = hasta = largo(q, "clave", 0);
             }
             long total = idx.contar(desde, hasta);
-            int lecturas = idx.sondeos;
+            int sondeosBusqueda = idx.sondeos;
+            int lecturas = sondeosBusqueda;
             List<Object> res = new ArrayList<>();
             long examinados = 0, omitidos = 0;
-            while (res.size() < limite && saltar + examinados < total && examinados < 20_000) {
-                ListaLong u = idx.ubicaciones(desde, hasta, saltar + examinados, Math.min(500, limite * 2));
-                lecturas += idx.sondeos;
-                if (u.n == 0) break;
-                for (int i = 0; i < u.n && res.size() < limite; i++) {
-                    examinados++;
-                    byte[] reg = Metadata.leerRegistro(dir, u.datos[i]);
-                    if (reg[Formato.OFF_MARCA] != Formato.ACTIVO) {
-                        omitidos++;
-                        continue;
+            try (AccesoDirecto acceso = new AccesoDirecto(dir)) {
+                while (res.size() < limite && saltar + examinados < total && examinados < 20_000) {
+                    ListaLong u = idx.ubicaciones(desde, hasta, saltar + examinados, Math.min(500, limite * 2));
+                    lecturas += idx.sondeos;
+                    if (u.n == 0) break;
+                    for (int i = 0; i < u.n && res.size() < limite; i++) {
+                        examinados++;
+                        byte[] reg = acceso.leer(u.datos[i]);
+                        if (reg[Formato.OFF_MARCA] != Formato.ACTIVO) {
+                            omitidos++;
+                            continue;
+                        }
+                        res.add(registroJson(u.datos[i], reg, Formato.ANCHO_RANURA));
                     }
-                    res.add(registroJson(u.datos[i], reg, Formato.ANCHO_RANURA));
                 }
             }
             long siguiente = saltar + examinados;
@@ -455,6 +465,7 @@ final class ServidorWeb {
                     "limite", limite, "saltar", saltar),
                     "total", total, "mostrados", res.size(), "truncado", siguiente < total,
                     "siguiente", siguiente < total ? siguiente : null, "lecturasIndice", lecturas,
+                    "sondeosBusqueda", sondeosBusqueda,
                     "log2Entradas", Math.log(Math.max(1, idx.entradas)) / Math.log(2),
                     "ms", (System.nanoTime() - t0) / 1_000_000, "omitidosEliminados", omitidos,
                     "indice", Json.obj("entradas", idx.entradas, "columna", Formato.CAMPOS[campo]), "resultados", res);
@@ -467,7 +478,7 @@ final class ServidorWeb {
         Map<Long, Long> conteos = new HashMap<>();
         String fuente;
         if (indiceVigente()) {
-            fuente = "indice (columna parametro = 0 y columna estacion)";
+            fuente = "fichas leídas con la columna parametro = 0 del índice; conteos con la columna estacion";
             try (Indice par = Indice.abrir(dir, Formato.CAMPO_PARAMETRO); Indice est = Indice.abrir(dir,
                     Formato.CAMPO_ESTACION)) {
                 ListaLong u = par.ubicaciones(0, 0, 0, 12);
@@ -478,7 +489,7 @@ final class ServidorWeb {
                 for (Long e : fichas.keySet()) conteos.put(e, est.contar(e, e));
             }
         } else {
-            fuente = "acceso directo a las 12 primeras ranuras de F001.dat (sin indice vigente)";
+            fuente = "fichas leídas por acceso directo en las 12 primeras ranuras de F001.dat (el índice no está vigente)";
             for (int pos = 1; pos <= 12; pos++) {
                 Registro r = Registro.decodificar(Metadata.leerRegistro(dir, Metadata.ubicacionPorPosicion(dir, 1,
                         pos)), 0);
@@ -549,7 +560,9 @@ final class ServidorWeb {
 
     private Map<String, Object> entornoJson() {
         Runtime rt = Runtime.getRuntime();
-        return Json.obj("host", PruebaE2E.host(), "nucleos", NUCLEOS, "java", System.getProperty("java.version"),
+        return Json.obj("host", PruebaE2E.host(), "nucleos", NUCLEOS,
+                "nucleosFisicos", CPU[1] == null ? null : Integer.parseInt(CPU[1]), "cpu", CPU[0],
+                "java", System.getProperty("java.version"),
                 "so", System.getProperty("os.name") + " " + System.getProperty("os.version"),
                 "arquitectura", System.getProperty("os.arch"), "memoriaMaxMB", rt.maxMemory() >> 20,
                 "memoriaUsadaMB", (rt.totalMemory() - rt.freeMemory()) >> 20,
@@ -561,10 +574,70 @@ final class ServidorWeb {
                 "directorioResultados", resultados.toAbsolutePath().toString(), "host", host, "puerto", puerto,
                 "hilosDisponibles", NUCLEOS, "hilosPorDefecto", NUCLEOS, "version", "2.0",
                 "operacionesProtegidas", token != null, "entorno", entornoJson(),
-                "topologia", "Un servidor: el backend y los hilos de INDEX/PACK se ejecutan en la misma maquina ("
-                        + NUCLEOS + " nucleos logicos). Fase 1 de INDEX: paralelismo de datos; fase 2: un hilo por indice.",
+                "topologia", "Un servidor: el backend y los hilos de INDEX/PACK se ejecutan en la misma máquina ("
+                        + procesadores() + "). Fase 1 de INDEX: paralelismo de datos; fase 2: un hilo por índice.",
+                "directorioBenchmark", dirBenchmark == null ? null : dirBenchmark.toAbsolutePath().toString(),
                 "anchoRanura", Formato.ANCHO_RANURA, "ranurasPorTarea", Indexador.RANURAS_POR_TAREA,
                 "parametros", parametros(), "cuencas", cuencas(), "procedenciaDatos", Dominio.PROCEDENCIA);
+    }
+
+    private static String procesadores() {
+        return CPU[1] == null ? NUCLEOS + " procesadores lógicos"
+                : NUCLEOS + " procesadores lógicos sobre " + CPU[1] + " núcleos físicos";
+    }
+
+    /** Modelo de CPU y numero de nucleos fisicos segun /proc/cpuinfo (Linux); null donde no existe. */
+    private static String[] leerCpu() {
+        Path info = Paths.get("/proc/cpuinfo");
+        if (!Files.isReadable(info)) return new String[2];
+        try {
+            String modelo = null, fisico = "0";
+            java.util.Set<String> nucleos = new java.util.HashSet<>();
+            for (String l : Files.readAllLines(info, StandardCharsets.UTF_8)) {
+                int i = l.indexOf(':');
+                if (i < 0) continue;
+                String k = l.substring(0, i).trim(), v = l.substring(i + 1).trim();
+                if (k.equals("model name") && modelo == null) modelo = v;
+                else if (k.equals("physical id")) fisico = v;
+                else if (k.equals("core id")) nucleos.add(fisico + ":" + v);
+            }
+            return new String[] {modelo, nucleos.isEmpty() ? null : String.valueOf(nucleos.size())};
+        } catch (IOException e) {
+            return new String[2];
+        }
+    }
+
+    private void muestrearCpu() {
+        java.lang.management.OperatingSystemMXBean os = ManagementFactory.getOperatingSystemMXBean();
+        if (!(os instanceof com.sun.management.OperatingSystemMXBean)) return;
+        com.sun.management.OperatingSystemMXBean s = (com.sun.management.OperatingSystemMXBean) os;
+        Thread t = new Thread(() -> {
+            while (true) {
+                double c = s.getCpuLoad(), p = s.getProcessCpuLoad();
+                synchronized (historialCpu) {
+                    if (historialCpu.size() == MUESTRAS_CPU) historialCpu.removeFirst();
+                    historialCpu.addLast(new double[] {System.currentTimeMillis(), c, p});
+                }
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }, "monitor-cpu");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private List<Object> historialCpu() {
+        List<Object> l = new ArrayList<>();
+        synchronized (historialCpu) {
+            for (double[] m : historialCpu) {
+                l.add(Json.obj("t", (long) m[0], "sistema", m[1] < 0 ? null : m[1], "proceso",
+                        m[2] < 0 ? null : m[2]));
+            }
+        }
+        return l;
     }
 
     private static final String[] PREFIJOS_HILOS = {"index-", "fusion-", "indice-", "pack-", "purga-", "verif-", "gen-",
@@ -605,6 +678,7 @@ final class ServidorWeb {
                 "discoLibreMB", dir.toAbsolutePath().toFile().getUsableSpace() >> 20,
                 "discoTotalMB", dir.toAbsolutePath().toFile().getTotalSpace() >> 20,
                 "tiempoActivoMs", ManagementFactory.getRuntimeMXBean().getUptime(), "hilos", hilos,
+                "historialCpu", historialCpu(), "nucleosFisicos", CPU[1] == null ? null : Integer.parseInt(CPU[1]),
                 "operacion", ops.estadoJson(), "ultimasOperaciones", ops.historial(10), "entorno", entornoJson());
     }
 
@@ -667,7 +741,7 @@ final class ServidorWeb {
             String enviado = ex.getRequestHeaders().getFirst("X-AquaData-Token");
             if (enviado == null || !java.security.MessageDigest.isEqual(token.getBytes(StandardCharsets.UTF_8),
                     enviado.getBytes(StandardCharsets.UTF_8))) {
-                throw new ErrorHttp(401, "Operacion protegida: envie la cabecera X-AquaData-Token");
+                throw new ErrorHttp(401, "Operación protegida: envíe la cabecera X-AquaData-Token");
             }
         }
     }
@@ -695,8 +769,8 @@ final class ServidorWeb {
                 exigirRepositorio();
                 trabajo = () -> {
                     Indexador.Resultado r = Indexador.construir(dir, hilos, true);
-                    return new Object[] {String.format("INDEX: %,d registros x 5 columnas en %,d ms (fase 1: %,d ms en %d tramos;"
-                            + " fase 2: %,d ms con un hilo por indice)", r.activos, r.msTotal, r.msFase1, r.tramos,
+                    return new Object[] {String.format("INDEX: %,d registros × 5 columnas en %,d ms (fase 1: %,d ms en %d tramos;"
+                            + " fase 2: %,d ms con un hilo por índice)", r.activos, r.msTotal, r.msFase1, r.tramos,
                                 r.msFase2),
                         Operaciones.metricas("activos", r.activos, "tramos", r.tramos, "msTotal", r.msTotal,
                                 "msFase1", r.msFase1, "msFase2", r.msFase2)};
@@ -710,7 +784,7 @@ final class ServidorWeb {
                 trabajo = () -> {
                     Verificador.Resultado r = Verificador.ejecutar(dir, hilos, paso);
                     if (!r.ok) throw new IOException("Repositorio INCONSISTENTE: " + r.errores + " errores");
-                    return new Object[] {String.format("VERIFICAR: CORRECTO, %,d referencias comprobadas en %,d ms",
+                    return new Object[] {String.format("VERIFICAR: repositorio consistente, %,d referencias comprobadas en %,d ms",
                             r.referencias, r.ms), Operaciones.metricas("activos", r.activos, "referencias",
                                     r.referencias,
                             "errores", r.errores, "detalle", r.detalle)};
@@ -725,14 +799,16 @@ final class ServidorWeb {
                 break;
             case "pack":
                 exigirRepositorio();
-                confirmar(confirmado, "PACK elimina fisicamente los registros marcados");
+                confirmar(confirmado, "PACK elimina físicamente los registros marcados");
                 trabajo = () -> {
                     Compactador.Resultado r = Compactador.compactar(dir, hilos, false, true);
                     Consola.log("PACK terminado; reindexando en paralelo");
                     Indexador.Resultado ri = Indexador.construir(dir, hilos, true);
-                    return new Object[] {String.format("PACK: %,d registros eliminados fisicamente, %s recuperados en %,d ms;"
-                            + " reindexacion en %,d ms", r.registrosAntes - r.registrosDespues,
-                            Consola.mb(r.bytesAntes - r.bytesDespues), r.ms, ri.msTotal),
+                    long quitados = r.registrosAntes - r.registrosDespues, liberados = r.bytesAntes - r.bytesDespues;
+                    return new Object[] {String.format("PACK: %,d %s físicamente, %s recuperados en %,d ms;"
+                            + " reindexación en %,d ms", quitados, quitados == 1 ? "registro eliminado" : "registros eliminados",
+                            liberados < 1 << 20 ? String.format("%,d bytes", liberados) : Consola.mb(liberados), r.ms,
+                            ri.msTotal),
                         Operaciones.metricas("eliminados", r.registrosAntes - r.registrosDespues, "bytesAntes",
                                 r.bytesAntes,
                                 "bytesDespues", r.bytesDespues, "msPack", r.ms, "msReindexacion", ri.msTotal)};
@@ -764,7 +840,7 @@ final class ServidorWeb {
                 trabajo = () -> {
                     int n = Eliminador.eliminarPorId(dir, id);
                     if (n == 0) throw new IOException("No existe un registro activo con id " + id);
-                    return new Object[] {"ELIMINAR: registro " + id + " marcado (eliminacion logica)",
+                    return new Object[] {"ELIMINAR: registro " + id + " marcado (eliminación lógica)",
                         Operaciones.metricas("marcados", n)};
                 };
                 break;
@@ -802,10 +878,20 @@ final class ServidorWeb {
                 int reps = (int) num(b, "repeticiones", 3, 1, 10);
                 params.put("hilos", lista);
                 params.put("repeticiones", reps);
-                confirmar(confirmado, "El benchmark reconstruye el indice varias veces");
+                confirmar(confirmado, "El benchmark reconstruye el índice varias veces");
+                // Con AQUADATA_BENCH_DIR se mide sobre una copia (p. ej. en tmpfs): el repositorio no se toca y
+                // las consultas siguen disponibles mientras corre.
+                escritura = dirBenchmark == null;
+                if (dirBenchmark != null) params.put("copia", dirBenchmark.toAbsolutePath().toString());
                 trabajo = () -> {
-                    boolean eq = Benchmark.ejecutar(dir, arr, reps, resultados.resolve("benchmark.csv"));
-                    if (!eq) throw new IOException("El indice paralelo difiere del serial");
+                    Path donde = dirBenchmark == null ? dir : copiarRepositorio(dirBenchmark);
+                    boolean eq;
+                    try {
+                        eq = Benchmark.ejecutar(donde, arr, reps, resultados.resolve("benchmark.csv"));
+                    } finally {
+                        if (dirBenchmark != null) borrarCopia(dirBenchmark);
+                    }
+                    if (!eq) throw new IOException("El índice paralelo difiere del serial");
                     return new Object[] {"BENCHMARK " + lista + " hilos: indice paralelo identico al serial",
                         Operaciones.metricas("hilos", lista, "equivalente", true)};
                 };
@@ -820,18 +906,42 @@ final class ServidorWeb {
                 trabajo = () -> {
                     boolean ok = PruebaE2E.ejecutar(dirE2e, ea, emb, 8, 120, hilos, 2026,
                             resultados.resolve("e2e_aquadata.txt"));
-                    if (!ok) throw new IOException("La prueba E2E fallo; ver resultados/e2e_aquadata.txt");
+                    if (!ok) throw new IOException("La prueba E2E falló; ver resultados/e2e_aquadata.txt");
                     return new Object[] {"E2E: PASS (" + ea + " archivos x " + emb + " MB)",
                             Operaciones.metricas("resultado", "PASS")};
                 };
                 break;
             default:
-                throw new IllegalArgumentException("Tipo de operacion desconocido: '" + tipo + "'");
+                throw new IllegalArgumentException("Tipo de operación desconocido: '" + tipo + "'");
         }
         Operaciones.Operacion op = ops.lanzar(tipo.toUpperCase(), params, escritura, trabajo);
-        if (op == null) throw new ErrorHttp(409, "Ya hay una operacion en ejecucion", Json.obj("operacion",
+        if (op == null) throw new ErrorHttp(409, "Ya hay una operación en ejecución", Json.obj("operacion",
                 ops.estadoJson()));
         return Json.obj("id", op.id, "tipo", op.tipo, "estado", op.estado);
+    }
+
+    private Path copiarRepositorio(Path destino) throws IOException {
+        Metadata.Catalogo c = Metadata.leer(dir);
+        long libre = Files.createDirectories(destino).toFile().getUsableSpace();
+        if (c.tamanoDatos() > libre * 0.8) {
+            throw new IOException("No hay espacio para la copia del benchmark en " + destino + ": se necesitan "
+                    + Consola.mb(c.tamanoDatos()) + " y hay " + Consola.mb(libre));
+        }
+        borrarCopia(destino);
+        Consola.log("Copiando el repositorio a %s (%s) para medir sin tocar los datos principales",
+                destino.toAbsolutePath(), Benchmark.almacenamiento(destino));
+        for (int i = 1; i <= c.archivos.size(); i++) {
+            Files.copy(Metadata.rutaDatos(dir, i), Metadata.rutaDatos(destino, i));
+        }
+        Files.copy(dir.resolve(Metadata.ARCHIVO), destino.resolve(Metadata.ARCHIVO));
+        return destino;
+    }
+
+    private static void borrarCopia(Path d) throws IOException {
+        if (!Files.isDirectory(d)) return;
+        try (var s = Files.list(d)) {
+            for (Path p : (Iterable<Path>) s::iterator) Files.delete(p);
+        }
     }
 
     private void exigirRepositorio() throws IOException {
@@ -839,7 +949,7 @@ final class ServidorWeb {
     }
 
     private static void confirmar(boolean confirmado, String motivo) {
-        if (!confirmado) throw new IllegalArgumentException(motivo + ": envie \"confirmar\": true");
+        if (!confirmado) throw new IllegalArgumentException(motivo + ": envíe \"confirmar\": true");
     }
 
     private static long num(Map<String, Object> b, String clave, long defecto, long min, long max) {
@@ -912,7 +1022,7 @@ final class ServidorWeb {
     private void estatico(HttpExchange ex, String ruta) throws IOException {
         if (ruta.startsWith("/resultados/")) {
             String nombre = ruta.substring("/resultados/".length());
-            if (!nombre.matches("[A-Za-z0-9._-]+")) throw new ErrorHttp(400, "Nombre de artefacto invalido");
+            if (!nombre.matches("[A-Za-z0-9._-]+")) throw new ErrorHttp(400, "Nombre de artefacto inválido");
             Path f = resultados.resolve(nombre);
             if (!Files.isRegularFile(f)) throw new ErrorHttp(404, "No existe el artefacto " + nombre);
             String tipo = nombre.endsWith(".png") ? "image/png" : "text/plain; charset=utf-8";

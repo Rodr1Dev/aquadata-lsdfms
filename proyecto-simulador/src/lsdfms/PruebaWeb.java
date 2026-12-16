@@ -40,12 +40,15 @@ final class PruebaWeb {
         out = new StringBuilder();
         fallos = 0;
         Indexador.borrarDirectorio(dir.resolve(Indexador.DIR_RUNS));
-        if (Files.isDirectory(dir)) {
-            try (var s = Files.list(dir)) {
-                for (Path p : (Iterable<Path>) s::iterator) Files.delete(p);
+        Path resultados = dir.resolve("resultados_web");
+        // La carpeta de resultados de una corrida anterior se vacia pero no se borra: en Windows
+        // recrearla justo despues de borrarla falla mientras el borrado sigue pendiente.
+        for (Path d : new Path[] {resultados, dir}) {
+            if (!Files.isDirectory(d)) continue;
+            try (var s = Files.list(d)) {
+                for (Path p : (Iterable<Path>) s::iterator) if (!p.equals(resultados)) Files.delete(p);
             }
         }
-        Path resultados = dir.resolve("resultados_web");
         Map<String, String> o = new HashMap<>();
         o.put("puerto", "0");
         o.put("host", "127.0.0.1");
@@ -108,7 +111,7 @@ final class PruebaWeb {
         comprobar(r.statusCode() == 202, "generar aceptado (202)");
         HttpResponse<String> doble = post("{\"tipo\":\"recuperar\"}");
         if (doble.statusCode() == 409) {
-            comprobar(doble.body().contains("en ejecucion"), "segunda operacion mientras generar corre -> 409");
+            comprobar(doble.body().contains("en ejecución"), "segunda operacion mientras generar corre -> 409");
         } else {
             linea("    (generar termino antes del segundo POST: la exclusion no se pudo observar en esta corrida)");
         }

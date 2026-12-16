@@ -77,12 +77,14 @@ set -euo pipefail
 # corresponda al modo pedido; solo se conserva el token existente.
 TOKEN_ACTUAL="$(sed -n 's/^AQUADATA_TOKEN=//p' /etc/aquadata.env 2>/dev/null || true)"
 TOKEN="${TOKEN_DADO:-${TOKEN_ACTUAL:-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')}}"
-if [[ "$MODO" == "compartido" ]]; then ESCUCHA=127.0.0.1; OPCIONES="-Xmx384m"; else ESCUCHA=0.0.0.0; OPCIONES="-XX:MaxRAMPercentage=70"; fi
+if [[ "$MODO" == "compartido" ]]; then ESCUCHA=127.0.0.1; OPCIONES="-Xmx384m"; BENCH=""; else ESCUCHA=0.0.0.0; OPCIONES="-XX:MaxRAMPercentage=70"; BENCH=/dev/shm/aquadata-bench; fi
 (
   umask 077
   printf 'AQUADATA_DIR=/var/lib/aquadata/datos\nAQUADATA_RESULTADOS=/var/lib/aquadata/resultados\n' > /etc/aquadata.env.nuevo
   printf 'AQUADATA_HOST=%s\nAQUADATA_PORT=%s\nAQUADATA_ENTORNO="%s"\nAQUADATA_TOKEN=%s\nAQUADATA_JAVA_OPTS=%s\n' \
     "$ESCUCHA" "$PUERTO" "$ENTORNO" "$TOKEN" "$OPCIONES" >> /etc/aquadata.env.nuevo
+  # En modo dedicado el benchmark de la API corre sobre una copia en memoria (tmpfs).
+  if [[ -n "$BENCH" ]]; then printf 'AQUADATA_BENCH_DIR=%s\n' "$BENCH" >> /etc/aquadata.env.nuevo; fi
   mv /etc/aquadata.env.nuevo /etc/aquadata.env
 )
 [[ -z "$TOKEN_ACTUAL" ]] && echo "Token de operaciones guardado en /etc/aquadata.env (sudo cat /etc/aquadata.env)"
@@ -200,17 +202,25 @@ evidencia() {
   remoto 'sudo cat /var/lib/aquadata/resultados/historial.jsonl' > "$salida/historial_cloud.jsonl"
   remoto 'sudo cat /var/lib/aquadata/resultados/benchmark.csv 2>/dev/null' > "$salida/benchmark_cloud.csv" || rm -f "$salida/benchmark_cloud.csv"
   if [[ "$MODO" == "dedicado" ]]; then
-    # El disco de una VM pequena tiene rafagas por creditos; con los datos en memoria (tmpfs)
-    # el benchmark mide solo el paralelismo de CPU del algoritmo.
-    echo "== Benchmark con datos en memoria (/dev/shm) ==" | tee -a "$informe"
-    remoto "cd /opt/aquadata && D=/dev/shm/aquadata_bench && sudo -u aquadata java -cp out lsdfms.Main generar --dir \$D \
+    # El benchmark de la API ya corrio sobre una copia en tmpfs. Como contraste se mide lo mismo
+    # en el disco administrado de la VM, donde la escritura sincronizada limita el speedup.
+    echo "== Benchmark con los datos en el disco de la VM (contraste) ==" | tee -a "$informe"
+    remoto "cd /opt/aquadata && D=/var/lib/aquadata/datos_bench_disco && sudo -u aquadata java -cp out lsdfms.Main generar --dir \$D \
       --archivos 8 --mb 64 > /dev/null && sudo -u aquadata java -cp out lsdfms.Main benchmark --dir \$D --hilos 1,2,\$(nproc) \
-      --repeticiones 3 --csv /tmp/benchmark_tmpfs.csv | grep -E 'HILOS|^  [0-9]+ +\\||Equivalencia'; sudo rm -rf \$D; cat /tmp/benchmark_tmpfs.csv" \
-      > "$salida/benchmark_cloud_tmpfs.log"
-    grep -v '^hilos,\|^[0-9]*,' "$salida/benchmark_cloud_tmpfs.log" | tee -a "$informe"
-    grep '^hilos,\|^[0-9]*,' "$salida/benchmark_cloud_tmpfs.log" > "$salida/benchmark_cloud_tmpfs.csv"
-    rm -f "$salida/benchmark_cloud_tmpfs.log"
+      --repeticiones 3 --csv /tmp/benchmark_disco.csv | grep -E 'HILOS|^  [0-9]+ +\\||Equivalencia'; sudo rm -rf \$D; cat /tmp/benchmark_disco.csv" \
+      > "$salida/benchmark_cloud_disco.log"
+    grep -v '^hilos,\|^[0-9]*,' "$salida/benchmark_cloud_disco.log" | tee -a "$informe"
+    grep '^hilos,\|^[0-9]*,' "$salida/benchmark_cloud_disco.log" > "$salida/benchmark_cloud_disco.csv"
+    rm -f "$salida/benchmark_cloud_disco.log"
   fi
+  # La evidencia deja la estacion 103 purgada; se restaura un repositorio completo para la interfaz.
+  echo "== Repositorio de trabajo restaurado ==" | tee -a "$informe"
+  if [[ "$MODO" == "compartido" ]]; then
+    operacion '{"tipo":"generar","archivos":4,"mb":64,"confirmar":true}' | tee -a "$informe"
+  else
+    operacion '{"tipo":"generar","archivos":8,"mb":64,"confirmar":true}' | tee -a "$informe"
+  fi
+  operacion '{"tipo":"index"}' | tee -a "$informe"
   grep -E '^RESULTADO' "$salida/e2e_aquadata_cloud.txt" | tee -a "$informe"
   rm -f "$salida/sha256.txt"
   (cd "$salida" && sha256sum e2e_aquadata_cloud.txt evidencia_cloud.txt historial_cloud.jsonl ./*.csv) | tee "$salida/sha256.txt"

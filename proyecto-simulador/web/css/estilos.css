@@ -63,7 +63,8 @@ nav a {
 }
 nav a:hover { background: rgba(191, 238, 214, .12); }
 nav a[aria-current="page"] { background: var(--menta); color: var(--bosque-osc); font-weight: 600; }
-.lateral-pie { margin-top: auto; font-size: .75rem; color: var(--menta); padding: .6rem .4rem 0; border-top: 1px solid rgba(191, 238, 214, .2); }
+.lateral-pie { margin-top: auto; font-size: .75rem; color: var(--menta); padding: .7rem .4rem 0; border-top: 1px solid rgba(191, 238, 214, .2); display: grid; gap: .15rem; line-height: 1.35; }
+.lateral-pie strong { color: #fff; font-size: .8rem; font-weight: 600; }
 .menu-movil { display: none; }
 
 .principal { min-width: 0; }
@@ -82,8 +83,9 @@ nav a[aria-current="page"] { background: var(--menta); color: var(--bosque-osc);
 main { padding: 1.4rem 2rem 3rem; }
 
 .rejilla { display: grid; gap: 1rem; }
-.rejilla.k { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.rejilla.k { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .rejilla.dos { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+.rejilla.bench { grid-template-columns: minmax(280px, 2fr) minmax(0, 3fr); align-items: start; }
 .panel {
   background: var(--panel);
   border: 1px solid var(--borde);
@@ -94,6 +96,7 @@ main { padding: 1.4rem 2rem 3rem; }
 }
 .panel > h2 { margin-bottom: .8rem; }
 .panel + .panel, .rejilla + .panel, .panel + .rejilla, .rejilla + .rejilla { margin-top: 1rem; }
+.rejilla > .panel { margin-top: 0; }
 .kpi .valor { font-size: 1.55rem; font-weight: 650; color: var(--bosque-osc); }
 .kpi .etiqueta { font-size: .8rem; color: var(--tenue); text-transform: uppercase; letter-spacing: .04em; }
 .kpi .nota { font-size: .8rem; color: var(--tenue); margin-top: .2rem; }
@@ -179,6 +182,7 @@ dl.pares dd { margin: 0; overflow-wrap: anywhere; }
 .formula { background: var(--menta-suave); padding: .4rem .6rem; border-radius: 6px; font-size: .85rem; }
 .grafico svg { width: 100%; height: auto; display: block; }
 .grafico text { font-size: 11px; fill: var(--tenue); }
+.grafico .etiqueta-valor { font-size: 10px; fill: var(--texto); }
 .barras { display: grid; gap: .45rem; }
 .barra-fila { display: grid; grid-template-columns: 72px 1fr 76px; gap: .6rem; align-items: center; font-size: .8rem; }
 .barra-fila .num { text-align: right; color: var(--tenue); }
@@ -234,7 +238,7 @@ dialog h2 { margin-bottom: .6rem; }
 
 .data-index { display: grid; grid-template-columns: 1.6fr 1fr; gap: 1.4rem; align-items: start; }
 .tabla-data td, .tabla-index td, .tabla-data th, .tabla-index th { border: 1px solid #8f9e96; text-align: center; color: var(--texto); }
-.tabla-index td { font-size: 1rem; font-weight: 600; }
+.tabla-index td { font-weight: 600; }
 caption { caption-side: top; text-align: left; font-weight: 600; color: var(--bosque-osc); padding-bottom: .4rem; font-size: .88rem; }
 
 .fases { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; }
@@ -255,6 +259,15 @@ caption { caption-side: top; text-align: left; font-weight: 600; color: var(--bo
 
 @media (prefers-reduced-motion: reduce) {
   .toast, .barra > span { transition: none; }
+}
+
+@media (max-width: 1560px) {
+  .rejilla.k { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 1180px) {
+  .rejilla.bench { grid-template-columns: 1fr; }
+  .rejilla.bench > .grafico { max-width: 520px; }
 }
 
 @media (max-width: 860px) {

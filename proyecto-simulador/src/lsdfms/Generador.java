@@ -106,7 +106,7 @@ final class Generador {
                 Bytes.putInt(r, Formato.OFF_E_LONGITUD, (int) Math.round(e.longitud * 1e6));
                 int q = cadena(r, Formato.OFF_E_NOMBRE, e.nombre, Formato.MAX_NOMBRE);
                 q = cadena(r, q, e.distrito, Formato.MAX_DISTRITO);
-                q = cadena(r, q, "Lote " + num + ": " + e.descripcion, Formato.MAX_DESCRIPCION);
+                q = cadena(r, q, e.descripcion, Formato.MAX_DESCRIPCION);
                 cab.bytesUtiles += cerrar(out, r, q);
             }
 
@@ -208,7 +208,7 @@ final class Generador {
             int s) {
         StringBuilder sb = new StringBuilder();
         if (par <= SONDA) {
-            sb.append("Lectura automatica, ronda ").append(ronda + 1);
+            sb.append("Lectura automática, ronda ").append(ronda + 1);
         } else {
             sb.append("Muestra M-").append(ronda / RONDAS_LAB + 1).append('-').append(s + 1)
                     .append(", custodia CC-").append(1000 + rnd.nextInt(9000));
@@ -218,7 +218,7 @@ final class Generador {
         if (ep != null) {
             switch (ep.tipo) {
                 case 0: sb.append("; aporte de relaves aguas arriba"); break;
-                case 1: sb.append("; arrastre de solidos por huaico"); break;
+                case 1: sb.append("; arrastre de sólidos por huaico"); break;
                 default: sb.append("; descarga de colector urbano");
             }
         }
@@ -231,8 +231,8 @@ final class Generador {
         if (par >= 7 && par <= 9) return urgencia + "notificar a OEFA y muestrear aguas arriba";
         if (par == 2) return urgencia + "coordinar con SEDAPAL el ajuste de coagulante en La Atarjea";
         if (par == 10 || par == 6) return urgencia + "inspeccionar descargas de colectores cercanos";
-        if (par == 3) return urgencia + "verificar vertimientos organicos y aireacion";
-        return urgencia + "repetir la medicion y verificar el sensor";
+        if (par == 3) return urgencia + "verificar vertimientos orgánicos y aireación";
+        return urgencia + "repetir la medición y verificar el sensor";
     }
 
     private static void comun(byte[] r, byte tipo, long id, long estacion, long ts, int parametro, int cuenca) {

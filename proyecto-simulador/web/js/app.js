@@ -3,7 +3,7 @@
 // AquaData LSDFMS: interfaz conectada a la API real (/api/...). No hay datos de demostración:
 // todo lo que se muestra sale del backend o se indica como no disponible.
 
-const estado = { esquema: null, estaciones: null, operacion: null, temporizador: null, vista: null, refresco: null, secuencia: 0, cpu: [] };
+const estado = { esquema: null, estaciones: null, operacion: null, ultima: null, entorno: null, temporizador: null, vista: null, refresco: null, secuencia: 0 };
 
 const VISTAS = {
   inicio: ['Inicio', 'Estado del repositorio de monitoreo del río Rímac'],
@@ -24,15 +24,46 @@ const $ = (sel, raiz = document) => raiz.querySelector(sel);
 const fmt = new Intl.NumberFormat('es-PE');
 const n = (v) => (v === null || v === undefined ? '—' : fmt.format(v));
 const mb = (b) => (b === null || b === undefined ? '—' : `${(b / 1048576).toLocaleString('es-PE', { maximumFractionDigits: 1 })} MB`);
+const tamano = (b) => (b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toLocaleString('es-PE', { maximumFractionDigits: 1 })} KB` : mb(b));
 const pct = (a, b) => (b ? `${((100 * a) / b).toLocaleString('es-PE', { maximumFractionDigits: 1 })} %` : '—');
 const ms = (v) => (v === null || v === undefined ? '—' : v < 1000 ? `${v} ms` : `${(v / 1000).toLocaleString('es-PE', { maximumFractionDigits: 2 })} s`);
+
+// Duraciones largas (tiempo activo del servidor, antigüedad de una operación).
+function lapso(v) {
+  const s = Math.round(v / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h} h ${m % 60} min`;
+  return `${Math.floor(h / 24)} días`;
+}
+
+function fechaCorta(iso) {
+  return (iso || '').replace('T', ' ').slice(0, 16);
+}
 
 function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+const ESTADOS = { COMPLETADO: 'Completado', FALLIDO: 'Fallido', EJECUTANDO: 'Ejecutando', PASS: 'Aprobada', FAIL: 'Fallida', INCOMPLETO: 'Incompleta' };
+
 function etiqueta(texto, clase = texto) {
-  return `<span class="etiqueta-estado e-${esc(clase)}">${esc(texto)}</span>`;
+  const c = String(clase).normalize('NFD').replace(/[̀-ͯ]/g, '');
+  return `<span class="etiqueta-estado e-${esc(c)}">${esc(ESTADOS[texto] || texto)}</span>`;
+}
+
+function procesadores(e) {
+  if (!e) return '—';
+  return e.nucleosFisicos ? `${e.nucleos} hilos de CPU en ${e.nucleosFisicos} núcleos físicos` : `${e.nucleos} procesadores lógicos`;
+}
+
+const hilosPorDefecto = () => (estado.entorno ? estado.entorno.nucleos : 4);
+
+function parametrosLegibles(p) {
+  const nombres = { hilos: 'hilos', paso: 'paso', criterio: 'criterio', valor: 'valor', archivos: 'archivos', mb: 'MB/archivo', semilla: 'semilla', repeticiones: 'repeticiones', id: 'id', copia: 'copia en' };
+  return Object.entries(p || {}).map(([k, v]) => `${nombres[k] || k} ${v}`).join(' · ');
 }
 
 async function api(ruta, opciones = {}) {
@@ -101,6 +132,7 @@ async function sondearOperacion() {
       if (d) avisar(d.estado === 'COMPLETADO' ? d.resumen || `${d.tipo} completado` : `${d.tipo} falló: ${d.error}`, d.estado === 'COMPLETADO' ? 'ok' : 'error');
       estado.esquema = null;
       estado.estaciones = null;
+      estado.ultima = null;
       if (estado.vista) mostrar(location.hash.slice(1) || 'inicio');
     } else if (op.activa && estado.vista === 'procesamiento') {
       pintarDetalleOperacion(op);
@@ -111,11 +143,32 @@ async function sondearOperacion() {
   estado.temporizador = setTimeout(sondearOperacion, siguiente);
 }
 
-function pintarOperacion(op) {
+// El servidor solo guarda en memoria la operación de su ejecución actual; si se reinició, la cabecera
+// muestra la última del historial persistente (resultados/historial.jsonl).
+async function ultimaOperacion() {
+  if (!estado.ultima) {
+    const h = await api('/api/historial?limite=1');
+    estado.ultima = h.operaciones[0] || { vacio: true };
+  }
+  return estado.ultima.vacio ? null : estado.ultima;
+}
+
+function textoUltima(u) {
+  const hace = Date.now() - new Date(u.fecha).getTime();
+  return `Última: <strong>${esc(u.tipo)}</strong> ${u.estado === 'COMPLETADO' ? 'completado' : 'fallido'}, hace ${lapso(Math.max(0, hace))}`;
+}
+
+async function pintarOperacion(op) {
   const d = op.detalle;
   const caja = $('#estado-op');
   if (!d) {
-    caja.innerHTML = `<div class="caja">${etiqueta('Disponible', 'ok')} Sin operaciones ejecutadas en esta sesión</div>`;
+    let u = null;
+    try {
+      u = await ultimaOperacion();
+    } catch (e) {
+      u = null;
+    }
+    caja.innerHTML = `<div class="caja">${etiqueta('Disponible', 'ok')} ${u ? textoUltima(u) : 'Sin operaciones registradas'}</div>`;
     return;
   }
   const prog = d.progreso === null || d.progreso === undefined ? null : Math.round(d.progreso * 100);
@@ -133,7 +186,14 @@ function pintarDetalleOperacion(op) {
   if (!caja) return;
   const d = op.detalle;
   if (!d) {
-    caja.innerHTML = '<p class="vacio">Aún no se ha ejecutado ninguna operación.</p>';
+    const u = estado.ultima && !estado.ultima.vacio ? estado.ultima : null;
+    caja.innerHTML = `<p class="vacio">No hay operaciones en curso ni lanzadas desde que el servidor arrancó.</p>
+      ${u ? `<dl class="pares">
+        <dt>Última registrada</dt><dd><strong>${esc(u.tipo)}</strong> ${etiqueta(u.estado)}</dd>
+        <dt>Fecha</dt><dd class="num">${esc(fechaCorta(u.fecha))}</dd>
+        <dt>Duración</dt><dd class="num">${ms(u.duracionMs)}</dd>
+        <dt>Resultado</dt><dd>${esc(u.resumen || u.error || '')}</dd>
+      </dl><p><a href="#reportes">Ver el historial completo</a></p>` : ''}`;
     return;
   }
   caja.innerHTML = `
@@ -142,7 +202,7 @@ function pintarDetalleOperacion(op) {
       <dt>Etapa</dt><dd>${esc(d.etapa)}</dd>
       <dt>Tareas</dt><dd class="num">${d.tareasTotal ? `${d.tareasHechas} de ${d.tareasTotal}` : '—'}</dd>
       <dt>Duración</dt><dd class="num">${ms(d.duracionMs)}</dd>
-      <dt>Parámetros</dt><dd class="mono">${esc(JSON.stringify(d.parametros))}</dd>
+      <dt>Parámetros</dt><dd>${esc(parametrosLegibles(d.parametros))}</dd>
       ${d.resumen ? `<dt>Resultado</dt><dd>${esc(d.resumen)}</dd>` : ''}
       ${d.error ? `<dt>Error</dt><dd>${error(d.error)}</dd>` : ''}
     </dl>
@@ -179,12 +239,12 @@ async function vInicio(v) {
   const archivos = await api('/api/archivos');
   v.innerHTML = `
     <div class="rejilla k">
-      ${kpi('Archivos', n(r.archivos), 'componentes F1..Fn')}
-      ${kpi('Registros activos', n(r.registrosActivos), `${n(r.registrosTotales)} ranuras ocupadas`)}
-      ${kpi('Eliminados lógicos', n(r.eliminadosLogicos), `${mb(r.bytesEliminados)} por recuperar con PACK`)}
+      ${kpi('Archivos', n(r.archivos), `F001 a F${String(r.archivos).padStart(3, '0')}`)}
+      ${kpi('Registros activos', n(r.registrosActivos), `de ${n(r.registrosTotales)} ranuras ocupadas`)}
+      ${kpi('Eliminados lógicos', n(r.eliminadosLogicos), r.eliminadosLogicos ? `${mb(r.bytesEliminados)} por recuperar con PACK` : 'nada pendiente de PACK')}
       ${kpi('Datos en disco', mb(r.tamanoDatos), `ranura W = ${r.anchoRanura} bytes`)}
       ${kpi('Relleno de ranuras', pct(r.bytesRelleno, r.tamanoDatos), `${mb(r.bytesRelleno)}: costo del acceso directo`)}
-      ${kpi('Índice', r.indiceVigente ? 'Vigente' : 'Pendiente', r.indiceVigente ? `${mb(r.tamanoIndice)} · generación ${r.generacionDatos}` : 'ejecute INDEX')}
+      ${kpi('Índice', r.indiceVigente ? 'Vigente' : 'Pendiente', r.indiceVigente ? `${mb(r.tamanoIndice)} · 5 columnas en indice.idx` : 'ejecute INDEX tras el último cambio')}
     </div>
     <div class="rejilla dos">
       <section class="panel">
@@ -204,9 +264,9 @@ async function vInicio(v) {
       <dl class="pares">
         <dt>Servidor</dt><dd>${esc(est.entorno.host)} · ${esc(est.entorno.so)} (${esc(est.entorno.arquitectura)})</dd>
         <dt>Despliegue</dt><dd>${esc(est.entorno.despliegue)}</dd>
-        <dt>Núcleos lógicos</dt><dd class="num">${n(est.entorno.nucleos)}</dd>
-        <dt>Java</dt><dd>${esc(est.entorno.java)} · heap máx. ${n(est.entorno.memoriaMaxMB)} MB</dd>
-        <dt>Última operación</dt><dd>${esc(r.ultimaOperacion)} · ${esc(r.actualizado)}</dd>
+        <dt>CPU</dt><dd>${esc(procesadores(est.entorno))}${est.entorno.cpu ? ` · ${esc(est.entorno.cpu)}` : ''}</dd>
+        <dt>Java</dt><dd>${esc(est.entorno.java)} · heap máximo ${mb(est.entorno.memoriaMaxMB * 1048576)}</dd>
+        <dt>Última escritura del catálogo</dt><dd>${esc(r.ultimaOperacion)} · ${esc(r.actualizado)}</dd>
         <dt>Carpeta de datos</dt><dd class="mono">${esc(r.ruta)}</dd>
       </dl>
     </section>`;
@@ -240,7 +300,7 @@ function tablaHistorial(ops, corta) {
       <thead><tr><th>Fecha</th><th>Operación</th><th>Estado</th><th class="d">Duración</th>${corta ? '' : '<th>Resultado</th>'}</tr></thead>
       <tbody>${ops.map((o) => `<tr>
         <td class="num">${esc((o.fecha || '').replace('T', ' ').slice(0, 19))}</td>
-        <td><strong>${esc(o.tipo)}</strong>${corta ? '' : `<div class="tenue mono">${esc(JSON.stringify(o.parametros || {}))}</div>`}</td>
+        <td><strong>${esc(o.tipo)}</strong>${corta ? '' : `<div class="tenue">${esc(parametrosLegibles(o.parametros))}</div>`}</td>
         <td>${etiqueta(o.estado)}</td>
         <td class="d num">${ms(o.duracionMs)}</td>
         ${corta ? '' : `<td>${esc(o.resumen || o.error || '')}</td>`}</tr>`).join('')}</tbody></table></div>`;
@@ -276,9 +336,9 @@ async function vMediciones(v, params) {
         <label>Resultados <input type="number" name="limite" min="1" max="200" value="${esc(params.get('limite') || 25)}"></label>
         <button class="boton">Consultar</button>
       </form>
-      <p class="tenue" style="margin:.7rem 0 0">Cada consulta hace búsqueda binaria en la columna del índice (≈ log₂ N lecturas) y lee los registros por acceso directo. Los eliminados lógicamente se omiten.</p>
+      <p class="tenue" style="margin:.7rem 0 0">Cada consulta ubica el rango con dos búsquedas binarias en la columna del índice, lee las entradas consecutivas y trae cada registro con un único seek a su ranura. Los eliminados lógicamente se omiten.</p>
     </section>
-    <section class="panel" id="c-resultado"><p class="vacio">Elija un campo y consulte.</p></section>
+    <section class="panel" id="c-resultado"><p class="cargando">Consultando el índice…</p></section>
     ${panelSerie(esq, params.get('serie') || params.get('clave') || 110, params.get('parametro') || 2)}`;
   $('#f-serie').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -307,7 +367,7 @@ async function vMediciones(v, params) {
       caja.innerHTML = `
         <div class="fila" style="justify-content:space-between">
           <h2>${n(r.total)} coincidencias en la columna <span class="mono">${esc(r.consulta.campo)}</span></h2>
-          <span class="tenue num">${n(r.lecturasIndice)} lecturas del índice (log₂ ${n(r.indice.entradas)} = ${r.log2Entradas.toFixed(1)}) · ${ms(r.ms)}${r.omitidosEliminados ? ` · ${n(r.omitidosEliminados)} eliminados omitidos` : ''}</span>
+          <span class="tenue num" title="Una búsqueda binaria para cada extremo del rango; luego se leen las entradas consecutivas de la columna">${n(r.sondeosBusqueda)} sondeos de búsqueda binaria (2 × ⌈log₂ ${n(r.indice.entradas)}⌉ = ${2 * Math.ceil(r.log2Entradas)}) · ${ms(r.ms)} en el servidor${r.omitidosEliminados ? ` · ${n(r.omitidosEliminados)} eliminados omitidos` : ''}</span>
         </div>
         ${tablaRegistros(r.resultados)}
         ${r.siguiente !== null ? `<p><button class="boton secundario" id="c-mas">Siguientes resultados</button></p>` : ''}`;
@@ -321,7 +381,7 @@ async function vMediciones(v, params) {
     e.preventDefault();
     ejecutar();
   });
-  if (params.get('clave') || params.get('desde')) ejecutar();
+  ejecutar();
 }
 
 function valorRegistro(r) {
@@ -357,25 +417,15 @@ async function vEstaciones(v) {
     v.innerHTML = '<div class="panel vacio">No hay repositorio todavía. Genere los datos en Procesamiento.</div>';
     return;
   }
-  const max = Math.max(...r.estaciones.map((e) => e.altitud));
-  const pts = r.estaciones.map((e, i) => `${30 + i * (620 / (r.estaciones.length - 1))},${150 - (130 * e.altitud) / max}`);
   v.innerHTML = `
     <section class="panel">
       <h2>Mapa del cauce</h2>
       ${mapaEstaciones(r.estaciones)}
     </section>
     <section class="panel">
-      <h2>Perfil del cauce</h2>
-      <div class="grafico"><svg viewBox="0 0 680 175" role="img" aria-label="Altitud de cada estación aguas abajo">
-        <polygon points="30,150 ${pts.join(' ')} 650,150" fill="var(--agua-claro)"></polygon>
-        <polyline points="${pts.join(' ')}" fill="none" stroke="var(--agua)" stroke-width="2.5"></polyline>
-        ${r.estaciones.map((e, i) => {
-          const [x, y] = pts[i].split(',');
-          return `<circle cx="${x}" cy="${y}" r="4" fill="var(--bosque)"><title>${esc(e.nombre)}: ${n(e.altitud)} msnm</title></circle>
-            <text x="${x}" y="168" text-anchor="middle">${esc(e.nombre.slice(0, 5))}</text>`;
-        }).join('')}
-      </svg></div>
-      <p class="tenue">Fuente: ${esc(r.fuente)}. Coordenadas referenciales, no oficiales.</p>
+      <h2>Perfil longitudinal</h2>
+      ${perfilCauce(r.estaciones)}
+      <p class="tenue">Datos leídos del repositorio: ${esc(r.fuente)}. Coordenadas y altitudes referenciales, no oficiales.</p>
     </section>
     <div class="rejilla dos">
       ${r.estaciones.map((e) => `<article class="panel estacion-tarjeta c${e.cuenca}">
@@ -474,10 +524,10 @@ async function vIndices(v) {
       <section class="panel">
         <h2>Reconstruir el índice</h2>
         <form class="fila" id="f-index">
-          <label>Hilos de la fase 1 <input type="number" name="hilos" min="1" max="256" value="8"></label>
+          <label>Hilos de la fase 1 <input type="number" name="hilos" min="1" max="256" value="${hilosPorDefecto()}"></label>
           <button class="boton">Ejecutar INDEX</button>
         </form>
-        <p class="tenue">Con 1 hilo todo se ejecuta en serie: es la referencia para comparar (ver Reportes).</p>
+        <p class="tenue">El valor inicial es el número de hilos de CPU del servidor (${esc(procesadores(estado.entorno))}). Con 1 hilo todo se ejecuta en serie: es la referencia para comparar (ver Reportes).</p>
       </section>
     </div>`;
   $('#f-index').addEventListener('submit', (e) => {
@@ -503,7 +553,7 @@ async function vProcesamiento(v) {
         <section class="panel">
           <h2>INDEX y verificación</h2>
           <form class="fila" id="f-op-index">
-            <label>Hilos <input type="number" name="hilos" min="1" max="256" value="8"></label>
+            <label>Hilos <input type="number" name="hilos" min="1" max="256" value="${hilosPorDefecto()}"></label>
             <button class="boton" data-tipo="index">INDEX</button>
             <button class="boton secundario" data-tipo="verificar">Verificar</button>
             <button class="boton secundario" data-tipo="recuperar">Recuperar</button>
@@ -527,7 +577,7 @@ async function vProcesamiento(v) {
         <section class="panel">
           <h2>PACK() y eliminación puntual</h2>
           <form class="fila" id="f-pack">
-            <label>Hilos <input type="number" name="hilos" min="1" max="256" value="8"></label>
+            <label>Hilos <input type="number" name="hilos" min="1" max="256" value="${hilosPorDefecto()}"></label>
             <button class="boton peligro">PACK + reindexar</button>
           </form>
           <form class="fila" id="f-eliminar" style="margin-top:.8rem">
@@ -564,8 +614,11 @@ async function vProcesamiento(v) {
   $('#f-purgar').addEventListener('submit', (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
+    const campo = e.target.valor;
+    const legible = campo.tagName === 'SELECT' ? campo.options[campo.selectedIndex].text : f.get('valor');
+    const criterio = { estacion: 'de la estación', parametro: 'del parámetro', nivel: 'con nivel', antes: 'anteriores a' }[f.get('criterio')];
     lanzar({ tipo: 'purgar', criterio: f.get('criterio'), valor: f.get('valor') },
-      `Se marcarán como eliminados los registros con ${f.get('criterio')} = ${f.get('valor')}. Seguirán en disco hasta ejecutar PACK.`);
+      `Se marcarán como eliminados los registros ${criterio} ${legible}. Seguirán en disco hasta ejecutar PACK.`);
   });
   $('#f-pack').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -582,41 +635,43 @@ async function vProcesamiento(v) {
     lanzar({ tipo: 'generar', archivos: Number(f.get('archivos')), mb: Number(f.get('mb')), semilla: Number(f.get('semilla')) },
       `Se borrará el repositorio actual y se generarán ${f.get('archivos')} archivos de ${f.get('mb')} MB.`);
   });
+  try {
+    await ultimaOperacion();
+  } catch (e) {
+    estado.ultima = null;
+  }
   pintarDetalleOperacion(await api('/api/operacion'));
 }
 
 async function vMonitoreo(v) {
   const m = await api('/api/monitoreo');
   const porc = (x) => (x === null || x === undefined ? 'No disponible' : `${(x * 100).toFixed(0)} %`);
-  estado.cpu.push({ t: Date.now(), cpuSistema: m.cpuSistema, cpuProceso: m.cpuProceso });
-  if (estado.cpu.length > 90) estado.cpu.shift();
+  const gb = (v) => `${(v / 1024).toLocaleString('es-PE', { maximumFractionDigits: 1 })} GB`;
   v.innerHTML = `
     <div class="rejilla k">
-      ${kpi('CPU del sistema', porc(m.cpuSistema), `${m.nucleos} núcleos lógicos`)}
-      ${kpi('CPU del proceso', porc(m.cpuProceso), 'JVM de AquaData')}
-      ${kpi('Heap usado', `${n(m.memoriaHeapUsadaMB)} MB`, `máximo ${n(m.memoriaHeapMaxMB)} MB`)}
-      ${kpi('Hilos JVM', n(m.hilosJvmActivos), `pico ${n(m.picoHilosJvm)}`)}
-      ${kpi('Disco libre', `${n(Math.round(m.discoLibreMB / 1024))} GB`, `de ${n(Math.round(m.discoTotalMB / 1024))} GB`)}
-      ${kpi('Carga del sistema', m.cargaSistema === null ? 'No expuesta' : m.cargaSistema.toFixed(2), m.cargaSistema === null ? 'el SO no la publica' : 'promedio 1 min')}
+      ${kpi('CPU del sistema', porc(m.cpuSistema), procesadores(m.entorno))}
+      ${kpi('CPU de AquaData', porc(m.cpuProceso), 'proceso de la JVM')}
+      ${kpi('Heap usado', mb(m.memoriaHeapUsadaMB * 1048576), `de ${gb(m.memoriaHeapMaxMB)} máximo`)}
+      ${kpi('Memoria del servidor', m.memoriaSistemaMB ? gb(m.memoriaSistemaMB - m.memoriaSistemaLibreMB) : '—', m.memoriaSistemaMB ? `en uso de ${gb(m.memoriaSistemaMB)}` : 'no expuesta')}
+      ${kpi('Disco libre', gb(m.discoLibreMB), `de ${gb(m.discoTotalMB)} en la carpeta de datos`)}
+      ${kpi('Carga del sistema', m.cargaSistema === null ? 'No expuesta' : m.cargaSistema.toLocaleString('es-PE', { maximumFractionDigits: 2 }), m.cargaSistema === null ? 'Windows no la publica' : `promedio de 1 min · ${m.nucleos} hilos de CPU`)}
     </div>
     <section class="panel">
       <h2>CPU en los últimos minutos</h2>
-      ${graficoHistorial(estado.cpu)}
+      ${graficoHistorial(m.historialCpu || [])}
     </section>
     <div class="rejilla dos">
       <section class="panel">
-        <h2>Hilos de AquaData ahora</h2>
-        ${m.hilos.length ? `<div class="tabla"><table><thead><tr><th>Hilo</th><th>Estado</th></tr></thead><tbody>
-          ${m.hilos.map((h) => `<tr><td class="mono">${esc(h.nombre)}</td><td>${esc(h.estado)}</td></tr>`).join('')}</tbody></table></div>`
-          : '<p class="vacio">No hay hilos de operación activos.</p>'}
-        <p class="tenue">Durante INDEX aparecen <span class="mono">index-N</span> (tramos de datos) y luego <span class="mono">indice-id</span>, <span class="mono">indice-estacion</span>… (un hilo por índice).</p>
+        <h2>Hilos de AquaData ahora (${n(m.hilosJvmActivos)} en la JVM, pico ${n(m.picoHilosJvm)})</h2>
+        ${tablaHilos(m.hilos)}
+        <p class="tenue">Durante INDEX aparecen <span class="mono">index-N</span> (tramos de datos) y luego <span class="mono">indice-id</span>, <span class="mono">indice-estacion</span>… (un hilo por índice). Los <span class="mono">http-N</span> atienden las solicitudes de esta interfaz.</p>
       </section>
       <section class="panel">
         <h2>Últimas operaciones</h2>
         ${tablaHistorial(m.ultimasOperaciones, true)}
       </section>
     </div>
-    <p class="tenue">Servidor ${esc(m.entorno.host)} · ${esc(m.entorno.despliegue)} · activo hace ${ms(m.tiempoActivoMs)}. Se actualiza cada 2 s.</p>`;
+    <p class="tenue">Servidor ${esc(m.entorno.host)} · ${esc(m.entorno.despliegue)} · en ejecución desde hace ${lapso(m.tiempoActivoMs)}. Se actualiza cada 2 s.</p>`;
   estado.refresco = setTimeout(() => {
     if (estado.vista === 'monitoreo') mostrar('monitoreo', true);
   }, 2000);
@@ -628,19 +683,20 @@ async function vReportes(v) {
     <section class="panel">
       <h2>Benchmark: serial vs paralelo</h2>
       ${b.disponible ? `
-        <div class="rejilla dos">
+        <div class="rejilla bench">
           <div class="grafico">${graficoSpeedup(b.filas)}</div>
           <div class="tabla"><table>
-            <thead><tr><th class="d">Hilos</th><th class="d">INDEX</th><th class="d">Speedup</th><th class="d">PACK</th><th class="d">Speedup</th><th>Índice = serial</th></tr></thead>
-            <tbody>${b.filas.map((f) => `<tr><td class="d num">${f.hilos}</td><td class="d num">${ms(f.indexMs)}</td><td class="d num">${f.indexSpeedup.toFixed(2)}</td>
-              <td class="d num">${ms(f.packMs)}</td><td class="d num">${f.packSpeedup.toFixed(2)}</td>
+            <thead><tr><th class="d">Hilos</th><th class="d">INDEX</th><th class="d">Fase 1</th><th class="d">Fase 2</th><th class="d">Speedup</th><th class="d">PACK</th><th class="d">Speedup</th><th title="SHA-256 de indice.idx igual al de la corrida con 1 hilo">Índice</th></tr></thead>
+            <tbody>${b.filas.map((f) => `<tr><td class="d num">${f.hilos}</td><td class="d num">${ms(f.indexMs)}</td>
+              <td class="d num">${ms(f.indexFase1Ms)}</td><td class="d num">${ms(f.indexFase2Ms)}</td><td class="d num"><strong>${f.indexSpeedup.toFixed(2)}×</strong></td>
+              <td class="d num">${ms(f.packMs)}</td><td class="d num"><strong>${f.packSpeedup.toFixed(2)}×</strong></td>
               <td>${f.igualASerial === undefined ? '—' : f.igualASerial ? etiqueta('Idéntico', 'ok') : etiqueta('Distinto', 'error')}</td></tr>`).join('')}</tbody>
           </table></div>
         </div>
-        <p class="tenue">Archivo resultados/benchmark.csv · ${esc(b.modificado)}. Mejor de varias corridas sobre los mismos datos.</p>`
+        <p class="tenue">resultados/benchmark.csv · ${esc(b.modificado)} · ${b.filas[0].almacenamiento ? `datos en <strong>${esc(b.filas[0].almacenamiento)}</strong>` : 'sistema de archivos no registrado'} · mejor de varias corridas sobre los mismos datos. Fase 1 reparte tramos de ranuras entre los hilos pedidos; fase 2 usa siempre cinco hilos, uno por índice, e incluye la escritura sincronizada de <span class="mono">indice.idx</span>. ${esc(notaAlmacenamiento(b.filas[0].almacenamiento))}</p>`
       : '<p class="vacio">Aún no hay benchmark. Ejecútelo con el formulario de abajo.</p>'}
       <form class="fila" id="f-bench">
-        <label>Hilos a comparar <input name="hilos" value="1,2,4,8"></label>
+        <label>Hilos a comparar <input name="hilos" value="${esc(listaHilosPorDefecto())}"></label>
         <label>Repeticiones <input type="number" name="repeticiones" min="1" max="10" value="3"></label>
         <button class="boton secundario">Ejecutar benchmark</button>
       </form>
@@ -663,7 +719,7 @@ async function vReportes(v) {
     </section>
     <section class="panel">
       <h2>Artefactos de evidencia</h2>
-      ${art.artefactos.length ? `<ul>${art.artefactos.map((a) => `<li><a href="/resultados/${encodeURIComponent(a.nombre)}" target="_blank" rel="noopener">${esc(a.nombre)}</a> <span class="tenue">${mb(a.tamano)} · ${esc(a.modificado)}</span></li>`).join('')}</ul>` : '<p class="vacio">Sin artefactos.</p>'}
+      ${art.artefactos.length ? `<ul>${art.artefactos.map((a) => `<li><a href="/resultados/${encodeURIComponent(a.nombre)}" target="_blank" rel="noopener">${esc(a.nombre)}</a> <span class="tenue">${tamano(a.tamano)} · ${esc(a.modificado)}</span></li>`).join('')}</ul>` : '<p class="vacio">Sin artefactos.</p>'}
     </section>`;
   $('#f-bench').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -676,6 +732,19 @@ async function vReportes(v) {
   });
 }
 
+function listaHilosPorDefecto() {
+  const l = [];
+  for (let h = 1; h <= hilosPorDefecto(); h *= 2) l.push(h);
+  if (l[l.length - 1] !== hilosPorDefecto()) l.push(hilosPorDefecto());
+  return l.join(',');
+}
+
+function notaAlmacenamiento(tipo) {
+  if (tipo === 'tmpfs') return 'La copia en memoria aísla la CPU: en el disco administrado de la VM la escritura final de INDEX y PACK queda limitada por el ancho de banda del disco y oculta el paralelismo.';
+  if (!tipo) return '';
+  return 'En disco, la escritura sincronizada al final de INDEX y de PACK no se paraleliza; cuanto más lento el disco, menor el speedup total aunque la fase 1 escale.';
+}
+
 function graficoSpeedup(filas) {
   const maxH = Math.max(...filas.map((f) => f.hilos));
   const maxS = Math.max(2, 1.3 * Math.max(...filas.map((f) => Math.max(f.indexSpeedup, f.packSpeedup))));
@@ -684,15 +753,17 @@ function graficoSpeedup(filas) {
   const Y = (s) => 190 - (170 * s) / maxS;
   const linea = (k, color) => `<polyline fill="none" stroke="${color}" stroke-width="2.5" points="${filas.map((f) => `${X(f.hilos)},${Y(f[k])}`).join(' ')}"></polyline>
       ${filas.map((f) => `<circle cx="${X(f.hilos)}" cy="${Y(f[k])}" r="3.5" fill="${color}"><title>${f.hilos} hilos: ${f[k].toFixed(2)}x</title></circle>`).join('')}`;
-  return `<svg viewBox="0 0 360 215" role="img" aria-label="Speedup de INDEX y PACK por cantidad de hilos">
+  return `<svg viewBox="0 0 360 226" role="img" aria-label="Speedup de INDEX y PACK por cantidad de hilos">
       <line x1="40" y1="190" x2="345" y2="190" stroke="var(--borde)"></line>
       <line x1="40" y1="15" x2="40" y2="190" stroke="var(--borde)"></line>
       <line x1="${X(1)}" y1="${Y(1)}" x2="${X(tope)}" y2="${Y(tope)}" stroke="var(--tenue)" stroke-dasharray="4 4"></line>
       ${filas.map((f) => `<text x="${X(f.hilos)}" y="205" text-anchor="middle">${f.hilos}</text>`).join('')}
-      <text x="34" y="${Y(maxS) + 4}" text-anchor="end">${maxS.toFixed(1)}x</text><text x="34" y="194" text-anchor="end">0</text>
+      ${[1, 2, 3, 4, 6, 8].filter((s) => s <= maxS).map((s) => `<line x1="40" x2="345" y1="${Y(s)}" y2="${Y(s)}" stroke="var(--borde)" stroke-dasharray="2 4"></line><text x="34" y="${Y(s) + 4}" text-anchor="end">${s}×</text>`).join('')}
+      <text x="34" y="194" text-anchor="end">0</text>
+      <text x="192" y="223" text-anchor="middle">hilos</text>
       ${linea('indexSpeedup', 'var(--bosque)')}${linea('packSpeedup', 'var(--agua)')}
     </svg>
-    <div class="leyenda"><span><i style="background:var(--bosque)"></i>INDEX</span><span><i style="background:var(--agua)"></i>PACK (fase A)</span><span>— — ideal lineal</span></div>`;
+    <div class="leyenda"><span><i style="background:var(--bosque)"></i>INDEX completo</span><span><i style="background:var(--agua)"></i>PACK (copia paralela)</span><span>- - - speedup ideal (lineal)</span></div>`;
 }
 
 async function vConfiguracion(v) {
@@ -705,7 +776,8 @@ async function vConfiguracion(v) {
           <dt>Servidor</dt><dd>${esc(c.entorno.host)} (${esc(c.host)}:${c.puerto})</dd>
           <dt>Despliegue</dt><dd>${esc(c.entorno.despliegue)}</dd>
           <dt>Topología</dt><dd>${esc(c.topologia)}</dd>
-          <dt>Hilos disponibles</dt><dd class="num">${c.hilosDisponibles}</dd>
+          <dt>CPU</dt><dd>${esc(procesadores(c.entorno))}${c.entorno.cpu ? ` · ${esc(c.entorno.cpu)}` : ''}</dd>
+          <dt>Benchmark</dt><dd>${c.directorioBenchmark ? `sobre una copia en <span class="mono">${esc(c.directorioBenchmark)}</span>` : 'sobre la carpeta de datos'}</dd>
           <dt>Operaciones protegidas</dt><dd>${c.operacionesProtegidas ? 'Sí (AQUADATA_TOKEN)' : 'No (solo acceso local)'}</dd>
           <dt>Datos</dt><dd class="mono">${esc(c.directorioDatos)}</dd>
           <dt>Resultados</dt><dd class="mono">${esc(c.directorioResultados)}</dd>
@@ -849,7 +921,7 @@ function diagramaLsdfms(arch, idx) {
         <ul>
           <li>esquema de 3 tipos de registro</li>
           <li>${n(lista.length)} archivos · ${n(arch.totalRegistros)} registros</li>
-          <li>relleno ${pct(arch.totalRelleno, arch.totalTamano)} · generación ${idx.generacionDatos}</li>
+          <li>relleno de ranuras ${pct(arch.totalRelleno, arch.totalTamano)}</li>
           <li>índice ${idx.completos ? 'vigente' : 'pendiente'} (${mb(idx.tamanoArchivo)})</li>
         </ul>
       </div>
@@ -966,7 +1038,7 @@ function diagramaParalelo(arch, cfg) {
 // ------------------------------------------------------------------ gráficos de dominio
 
 const COLOR_NIVEL = ['#2f7d4f', '#2a8c7e', '#b7791f', '#b3412e'];
-const NOMBRE_NIVEL = ['OPTIMO', 'VIGILANCIA', 'ALERTA', 'EMERGENCIA'];
+const NOMBRE_NIVEL = ['ÓPTIMO', 'VIGILANCIA', 'ALERTA', 'EMERGENCIA'];
 
 function panelSerie(esq, estacion, parametro) {
   return `<section class="panel">
@@ -1047,18 +1119,57 @@ function mapaEstaciones(lista) {
     <div class="leyenda"><span><i style="background:var(--bosque)"></i>Cuenca Alta</span><span><i style="background:var(--agua)"></i>Cuenca Media</span><span><i style="background:#5b8fa8"></i>Cuenca Baja</span><span>Coordenadas referenciales; clic en un punto para ver sus mediciones</span></div>`;
 }
 
+function perfilCauce(lista) {
+  const W = 760, H = 260, L = 58, R = 18, T = 26, B = 40;
+  const tope = Math.ceil(Math.max(...lista.map((e) => e.altitud)) / 1000) * 1000;
+  const X = (i) => L + 22 + ((W - L - R - 44) * i) / (lista.length - 1);
+  const Y = (alt) => T + (H - T - B) * (1 - alt / tope);
+  const pts = lista.map((e, i) => `${X(i)},${Y(e.altitud)}`).join(' ');
+  const marcas = [];
+  for (let a = 0; a <= tope; a += 1000) marcas.push(a);
+  const colorCuenca = { 1: 'var(--bosque)', 2: 'var(--agua)', 3: '#5b8fa8' };
+  return `<div class="grafico"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Altitud de cada estación, de la cabecera a la desembocadura">
+      ${marcas.map((a) => `<line x1="${L}" x2="${W - R}" y1="${Y(a)}" y2="${Y(a)}" stroke="var(--borde)"></line>
+        <text x="${L - 8}" y="${Y(a) + 4}" text-anchor="end">${n(a)}</text>`).join('')}
+      <text x="12" y="${T + (H - T - B) / 2}" transform="rotate(-90 12 ${T + (H - T - B) / 2})" text-anchor="middle">msnm</text>
+      <polygon points="${X(0)},${Y(0)} ${pts} ${X(lista.length - 1)},${Y(0)}" fill="var(--agua-claro)"></polygon>
+      <polyline points="${pts}" fill="none" stroke="var(--agua)" stroke-width="2.5" stroke-linejoin="round"></polyline>
+      ${lista.map((e, i) => `<circle cx="${X(i)}" cy="${Y(e.altitud)}" r="4.5" fill="${colorCuenca[e.cuenca]}" stroke="#fff" stroke-width="1.5"><title>${esc(e.nombre)}: ${n(e.altitud)} msnm</title></circle>
+        <text x="${X(i)}" y="${Y(e.altitud) - 9}" text-anchor="middle" class="etiqueta-valor">${n(e.altitud)}</text>
+        <text x="${X(i)}" y="${H - 22}" text-anchor="middle">${esc(e.nombre.slice(0, 5))}</text>`).join('')}
+      <text x="${L}" y="${H - 4}">Cabecera (Chicla)</text>
+      <text x="${W - R}" y="${H - 4}" text-anchor="end">Desembocadura (Callao)</text>
+    </svg></div>`;
+}
+
+function tablaHilos(hilos) {
+  const operacion = hilos.filter((h) => !h.nombre.startsWith('http-'));
+  const http = hilos.filter((h) => h.nombre.startsWith('http-'));
+  const ocupados = http.filter((h) => h.estado === 'RUNNABLE').length;
+  return `<div class="tabla"><table><thead><tr><th>Hilo</th><th>Estado</th></tr></thead><tbody>
+      ${operacion.length ? operacion.map((h) => `<tr><td class="mono">${esc(h.nombre)}</td><td>${esc(h.estado)}</td></tr>`).join('')
+        : '<tr><td colspan="2" class="tenue">Ningún hilo de INDEX, PACK, purga o verificación en este momento.</td></tr>'}
+      <tr><td class="mono">http-1…http-${http.length}</td><td>${ocupados} atendiendo, ${http.length - ocupados} en espera</td></tr>
+    </tbody></table></div>`;
+}
+
 function graficoHistorial(hist) {
-  if (hist.length < 2) return '<p class="tenue">Reuniendo muestras…</p>';
-  const W = 760, H = 170, L = 36, R = 10, T = 10, B = 22;
-  const X = (i) => L + ((W - L - R) * i) / (hist.length - 1);
+  if (hist.length < 2) return '<p class="tenue">El servidor acaba de arrancar; las muestras aparecen cada 2 s.</p>';
+  const W = 760, H = 190, L = 40, R = 12, T = 10, B = 26;
+  const t0 = hist[0].t, t1 = hist[hist.length - 1].t;
+  const X = (t) => L + ((W - L - R) * (t - t0)) / Math.max(1, t1 - t0);
   const Y = (v) => T + (H - T - B) * (1 - v);
-  const linea = (k, color) => `<polyline fill="none" stroke="${color}" stroke-width="2" points="${hist.map((h, i) => (h[k] === null ? '' : `${X(i)},${Y(h[k])}`)).join(' ')}"></polyline>`;
-  return `<div class="grafico"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Uso de CPU en los últimos segundos">
-      ${[0, 0.5, 1].map((t) => `<line x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(--borde)"></line><text x="${L - 5}" y="${Y(t) + 4}" text-anchor="end">${t * 100}%</text>`).join('')}
-      ${linea('cpuSistema', 'var(--agua)')}${linea('cpuProceso', 'var(--bosque)')}
-      <text x="${L}" y="${H - 4}">hace ${Math.round((hist[hist.length - 1].t - hist[0].t) / 1000)} s</text><text x="${W - R}" y="${H - 4}" text-anchor="end">ahora</text>
+  const linea = (k, color, ancho) => `<polyline fill="none" stroke="${color}" stroke-width="${ancho}" stroke-linejoin="round" points="${hist.filter((h) => h[k] !== null).map((h) => `${X(h.t).toFixed(1)},${Y(h[k]).toFixed(1)}`).join(' ')}"></polyline>`;
+  const pico = Math.max(...hist.map((h) => h.proceso || 0));
+  const marcasT = [];
+  for (let s = 60; s * 1000 < t1 - t0; s += 60) marcasT.push(t1 - s * 1000);
+  return `<div class="grafico"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Uso de CPU del servidor en los últimos minutos">
+      ${[0, 0.25, 0.5, 0.75, 1].map((t) => `<line x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(--borde)"></line><text x="${L - 6}" y="${Y(t) + 4}" text-anchor="end">${t * 100} %</text>`).join('')}
+      ${marcasT.map((t) => `<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${H - B}" stroke="var(--borde)" stroke-dasharray="2 4"></line><text x="${X(t)}" y="${H - 8}" text-anchor="middle">−${Math.round((t1 - t) / 60000)} min</text>`).join('')}
+      ${linea('sistema', 'var(--agua)', 1.6)}${linea('proceso', 'var(--bosque)', 2.2)}
+      <text x="${W - R}" y="${H - 8}" text-anchor="end">ahora</text>
     </svg></div>
-    <div class="leyenda"><span><i style="background:var(--agua)"></i>CPU del sistema</span><span><i style="background:var(--bosque)"></i>CPU de la JVM de AquaData</span><span>Lance INDEX o PACK y observe el salto</span></div>`;
+    <div class="leyenda"><span><i style="background:var(--agua)"></i>CPU de todo el servidor</span><span><i style="background:var(--bosque)"></i>CPU de AquaData (pico ${(pico * 100).toFixed(0)} %)</span><span>Muestras cada 2 s tomadas por el servidor; lance INDEX o PACK y observe el salto</span></div>`;
 }
 
 // ------------------------------------------------------------------ avisos
@@ -1133,7 +1244,12 @@ $('.menu-movil').addEventListener('click', (e) => {
 (async function iniciar() {
   try {
     const c = await api('/api/estado');
-    $('#pie-entorno').textContent = `${c.entorno.host} · ${c.entorno.nucleos} núcleos · Java ${c.entorno.java}`;
+    const e = c.entorno;
+    estado.entorno = e;
+    const cpu = e.nucleosFisicos ? `${e.nucleos} hilos de CPU · ${e.nucleosFisicos} núcleos` : `${e.nucleos} procesadores lógicos`;
+    $('#pie-entorno').innerHTML = `<strong>${esc(e.host)}</strong>
+      <span>${esc(e.despliegue.split(',')[0])}</span>
+      <span>${esc(cpu)} · Java ${esc(e.java.split('.')[0])}</span>`;
   } catch (e) {
     $('#pie-entorno').textContent = 'Servidor no disponible';
   }
