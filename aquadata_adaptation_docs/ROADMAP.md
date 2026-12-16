@@ -31,14 +31,16 @@
 
 ## Fase 1 — Requisitos y modelo de datos
 
-- [ ] Traducir el enunciado LSDFMS a flujos funcionales observables.
-- [ ] Documentar el caso de uso de calidad del agua del río Rímac y la procedencia de los datos.
-- [ ] Definir el modelo parametrizable de campos y registros variables respetando compatibilidad con los datos actuales.
-- [ ] Definir metadatos mínimos por archivo, estructura, registro, índice y estado de procesamiento.
-- [ ] Definir la convención de borrado lógico y la semántica de `PACK`.
-- [ ] Definir los cinco índices previstos y su relación con campos reales del dominio, confirmando que no sean índices decorativos.
-- [ ] Documentar formatos binarios/textuales, codificación, delimitadores, longitudes, offsets y reglas de validación.
-- [ ] Diseñar una migración si el formato actual no satisface los requisitos.
+- [x] Traducir el enunciado LSDFMS a flujos funcionales observables.
+- [x] Documentar el caso de uso de calidad del agua del río Rímac y la procedencia de los datos.
+- [x] Definir el modelo parametrizable de campos y registros variables respetando compatibilidad con los datos actuales.
+- [x] Definir metadatos mínimos por archivo, estructura, registro, índice y estado de procesamiento.
+- [x] Definir la convención de borrado lógico y la semántica de `PACK`.
+- [x] Definir los cinco índices previstos y su relación con campos reales del dominio, confirmando que no sean índices decorativos.
+- [x] Documentar formatos binarios/textuales, codificación, delimitadores, longitudes, offsets y reglas de validación.
+- [x] Diseñar una migración si el formato actual no satisface los requisitos.
+
+**Evidencia:** `proyecto-simulador/docs/MODELO_DATOS.md` (formato v2 `AQDF`, 3 tipos de registro variable, 5 índices: `id`, `estacion`, `parametro`, `fecha`, `cuenca`, contrato de `PACK` con journal y procedencia híbrida documentada). `proyecto-simulador/docs/CONTRATO_API.md` (flujos observables y API).
 
 **Entregable:** especificación del modelo de datos y contrato de persistencia.  
 **Cierre:** cada decisión está respaldada por el código, el enunciado o una decisión explícita.
