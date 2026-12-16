@@ -1,133 +1,110 @@
-# LSDFMS — Indexación y compactación paralela de datos a gran escala
+# AquaData LSDFMS — Indexación y compactación paralela de la bitácora del río Rímac
 
-**Trabajo de aplicación · Programación Concurrente y Paralela · Avance del 50 %**
+**Trabajo de aplicación · Programación Concurrente y Paralela**
 
-Sistema de gestión de archivos de datos a gran escala (*Large Scale Data File
-Management System*) con las operaciones **INDEX()** y **PACK()** en paralelo.
+Sistema de gestión de archivos de datos a gran escala (*Large Scale Data File Management System*) con las operaciones **INDEX()** y **PACK()** en paralelo, aplicado al monitoreo de calidad del agua del río Rímac.
 
-**Caso real:** la bitácora de contabilidad de procesos de un centro de cómputo
-de *tiempo compartido* (continuación de nuestro **Simulador de Time Sharing**).
-Cada servidor del centro escribe un archivo `F001.dat … Fn.dat` con todo lo que
-le ocurre a cada proceso: admisión, turnos de CPU, esperas, cancelación o fin.
+Cada archivo `F001.dat … Fnnn.dat` es un lote de la bitácora de monitoreo: las fichas de 12 puntos de muestreo (de Chicla a la desembocadura), las mediciones de 11 parámetros (pH, turbidez, oxígeno disuelto, metales, coliformes…) tomadas cada 15 minutos y las alertas emitidas cuando un valor supera su umbral. Los datos son sintéticos calibrados (ver `docs/MODELO_DATOS.md`, sección 2); no son registros oficiales.
 
-Java puro (JDK 17+), **sin librerías externas**: `RandomAccessFile`, hilos
-creados a mano y una cola sincronizada propia.
+Java 17 sin librerías externas: `RandomAccessFile`, hilos creados a mano, cola sincronizada propia, merge sort y montículo propios, servidor HTTP del JDK.
 
----
+## Requisitos
 
-## Cómo ejecutarlo (Windows)
+- JDK 17 o superior (`java -version`, `javac -version`). Verificado con OpenJDK 17.0.20 (Windows 11) y 17.0.21 (Linux en contenedor).
+- Para el despliegue: Docker, o una VM Linux con acceso SSH (ver `docs/DESPLIEGUE_CLOUD.md`).
 
-Requisito: **JDK 17 o superior** (`java -version` y `javac -version` deben funcionar).
-
-| Qué | Cómo |
-|---|---|
-| Demostración completa | doble clic en **`demo.bat`** |
-| Menú interactivo | doble clic en **`menu.bat`** |
-| Solo compilar | `compilar.bat` |
-| Prueba E2E (artefacto `resultados/servidor_e2e.txt`) | doble clic en **`e2e.bat`** |
-
-`demo.bat` compila y recorre todo: genera 8 archivos de 64 MB (≈10 millones de
-registros), indexa, consulta, elimina lógicamente, mide 1 vs N hilos,
-compacta, reindexa y verifica. Tarda alrededor de un minuto.
-
-Para más volumen o para otra carpeta de datos:
+## Compilar y ejecutar
 
 ```bat
-rem 8 archivos de 128 MB (1 GB)
-demo.bat C:\lsdfms_datos 8 128
-rem 10 archivos de 2 GB (20 GB)
-demo.bat C:\lsdfms_datos 10 2048
+compilar.bat
+java -cp out lsdfms.Main generar --archivos 8 --mb 64
+java -cp out lsdfms.Main index
+java -cp out lsdfms.Main servidor-web
 ```
 
-> **Importante:** poner la carpeta de datos en un **SSD**. En un disco duro
-> mecánico varios hilos escribiendo a la vez obligan al cabezal a saltar y el
-> paralelismo empeora el tiempo en lugar de mejorarlo (ver el informe, sección 7).
+Luego abrir `http://127.0.0.1:8080`. En Linux/macOS: `javac -encoding UTF-8 -d out src/lsdfms/*.java` y los mismos comandos `java`.
+
+Accesos directos (Windows): `demo.bat` recorre todo el flujo, `menu.bat` abre el menú interactivo, `e2e.bat` ejecuta la prueba E2E.
 
 ### Línea de comandos
 
 ```bat
-java -cp out lsdfms.Main generar   --archivos 8 --mb 64
-java -cp out lsdfms.Main index     --hilos 8
-java -cp out lsdfms.Main buscar    --id 10000000101
-java -cp out lsdfms.Main buscar    --pid 100000008
-java -cp out lsdfms.Main purgar    --estado CANCEL
-java -cp out lsdfms.Main eliminar  --pid 100000008
-java -cp out lsdfms.Main pack      --hilos 8
-java -cp out lsdfms.Main verificar
+java -cp out lsdfms.Main generar   --archivos 8 --mb 64 [--semilla 2026]
+java -cp out lsdfms.Main index     [--hilos 8]
+java -cp out lsdfms.Main buscar    --id 10000000013
+java -cp out lsdfms.Main buscar    --campo estacion --clave 110
+java -cp out lsdfms.Main buscar    --campo fecha --desde 2025-01-02T08:00 --hasta 2025-01-02T08:59
+java -cp out lsdfms.Main leer      --archivo 1 --pos 21
+java -cp out lsdfms.Main purgar    --estacion 103          (o --parametro 7, --nivel 3, --antes 2025-01-05)
+java -cp out lsdfms.Main eliminar  --id 10000000013
+java -cp out lsdfms.Main pack      [--hilos 8] [--fallo pre|mid]
+java -cp out lsdfms.Main recuperar
+java -cp out lsdfms.Main verificar [--paso 2000]
 java -cp out lsdfms.Main servidor  --clientes 8 --consultas 120
-java -cp out lsdfms.Main e2e
-java -cp out lsdfms.Main benchmark --hilos 1,2,4,8
+java -cp out lsdfms.Main benchmark --hilos 1,2,4,8,16
+java -cp out lsdfms.Main e2e       [--archivos 5 --mb 16]
+java -cp out lsdfms.Main e2e-web
 java -cp out lsdfms.Main meta      --esquema
+java -cp out lsdfms.Main servidor-web [--puerto 8080] [--host 127.0.0.1]
 ```
 
-Todos aceptan `--dir <carpeta>` (por defecto `datos`).
+Todos aceptan `--dir <carpeta>` (por defecto `datos`, o la variable `AQUADATA_DIR`). Conviene poner los datos en un SSD: en un disco mecánico varios hilos escribiendo a la vez empeoran el tiempo.
 
-En Linux/macOS: `javac -encoding UTF-8 -d out src/lsdfms/*.java` y los mismos comandos `java`.
+## Cómo funciona
 
----
+- **Acceso directo con ranuras.** Cada registro (de longitud variable, con cadenas de longitud variable) ocupa una ranura de W = 248 bytes, el máximo que admite el esquema. La ranura `i` está en `80 + (i-1)·248`. El relleno (~50 % del archivo) es el costo de poder saltar a cualquier posición y de poder partir un archivo entre hilos.
+- **INDEX().** Un solo archivo `indice.idx` con una columna por campo (`id`, `estacion`, `parametro`, `fecha`, `cuenca`), como la matriz `P[i][k]` de `DataIndex.java`. Fase 1, paralelismo de datos: hilos `index-N` procesan tramos de ranuras y producen runs ordenados. Fase 2, paralelismo funcional: un hilo por índice (`indice-id`, `indice-estacion`, …) fusiona sus runs y escribe su columna. Las consultas hacen búsqueda binaria en disco (≈ log₂ N lecturas).
+- **Eliminación lógica y PACK().** Purgar marca registros sin moverlos. PACK copia las ranuras activas a temporales en paralelo (un hilo por archivo), escribe un journal y reemplaza los originales; si el proceso se corta, `recuperar` (o el arranque del servidor) lo completa o lo revierte. Después se reindexa.
+- **Metadatos.** `metadata.cat` describe esquema, archivos (incluido el relleno) e índice; se escribe de forma atómica y se reconstruye desde las cabeceras si falta.
+- **Interfaz web.** Inicio, Mediciones, Puntos de muestreo, Archivos, Índices, Procesamiento (con progreso y log por hilo), Monitoreo, Reportes e historial, Configuración. Todo lo que muestra sale de la API.
 
-## Contenido de la carpeta
+Detalles: `docs/MODELO_DATOS.md` (formatos), `docs/CONTRATO_API.md` (API), `docs/INFORME_FINAL.md` (diseño, paralelismo y resultados), `docs/DESPLIEGUE_CLOUD.md` (despliegue).
+
+## Pruebas E2E y evidencia
+
+| Comando | Qué verifica | Artefacto |
+|---|---|---|
+| `java -cp out lsdfms.Main e2e` | generar, acceso directo, entradas inválidas, INDEX serial = paralelo (SHA-256), conteos contra recorrido secuencial, catálogo borrado/corrupto, purga, PACK cortado en otra JVM antes y después del journal, recuperación sin pérdida de registros activos, verificación y servidor de consultas concurrentes | `resultados/e2e_aquadata.txt` |
+| `java -cp out lsdfms.Main e2e-web` | la API en el orden de la interfaz, confirmaciones, defensas (415, 403, 421, 401) y exclusión de operaciones simultáneas | `resultados/e2e_web.txt` |
+| `java -cp out lsdfms.Main benchmark` | tiempos y speedup de INDEX y PACK con 1..N hilos y equivalencia del índice | `resultados/benchmark.csv` |
+| E2E dentro del contenedor | lo mismo que `e2e`, en Linux | `resultados/contenedor/e2e_aquadata_contenedor.txt` |
+
+`resultados/capturas/` tiene capturas de la interfaz sobre un repositorio de 1 GB. Los códigos de salida son 0 solo si todas las comprobaciones pasan.
+
+## Recuperación ante fallos conocidos
+
+| Situación | Qué hacer |
+|---|---|
+| `Hay un PACK interrumpido (pack.journal)` | `java -cp out lsdfms.Main recuperar` (el servidor web lo hace al arrancar) |
+| `metadata.cat corrupto` o ausente | `recuperar` lo reconstruye desde las cabeceras de F001..Fn |
+| `El indice esta obsoleto` | `index` (ocurre después de PACK) |
+| `Version de formato ... no soportada` | datos de la versión anterior: regenerar con `generar` |
+| `Archivo truncado` | el archivo está dañado; regenerar o restaurar la copia |
+
+## Estructura
 
 ```text
 proyecto-simulador/
-├─ README.md                 Este documento
 ├─ compilar.bat / demo.bat / menu.bat / e2e.bat
-├─ docs/
-│  └─ INFORME_AVANCE.md      Propuesta, diseño, algoritmos y resultados
-├─ resultados/
-│  ├─ demo_salida.txt        Salida real de la demo con 1 GB
-│  ├─ servidor_e2e.txt       Artefacto de la prueba E2E (PASS/FAIL)
-│  └─ benchmark.csv          Tiempos y speedup por cantidad de hilos
+├─ Dockerfile, deploy/           imagen y despliegue en VM (systemd)
+├─ docs/                         auditoría, modelo de datos, API, informe, despliegue
+├─ resultados/                   artefactos E2E, benchmark, capturas, demo
+├─ web/                          interfaz (HTML, CSS, JS sin dependencias)
 └─ src/lsdfms/
-   ├─ Main.java              Comandos, menú y demo
-   ├─ Formato.java           Formato binario (cabeceras, registro, índice)
-   ├─ Registro.java          Los 3 tipos de registro y sus campos
-   ├─ Metadata.java          Repositorio de metadata (metadata.cat)
-   ├─ Generador.java         Datos del caso real (simula el time sharing)
-   ├─ Indexador.java         INDEX(): ordenamiento externo paralelo
-   ├─ Indice.java            Búsqueda binaria en disco, O(log n)
-   ├─ Compactador.java       PACK(): eliminación física paralela
-   ├─ Eliminador.java        Eliminación lógica (puntual y masiva)
-   ├─ Verificador.java       Comprueba datos <-> índices
-   ├─ ServidorConsultas.java Servidor concurrente de consultas (cola sincronizada)
-   ├─ PruebaE2E.java         Prueba extremo a extremo + artefacto PASS/FAIL
-   ├─ Benchmark.java         Speedup y eficiencia
-   ├─ PoolHilos.java         Hilos trabajadores (paralelismo explícito)
-   ├─ ColaSincronizada.java  Cola FIFO con synchronized/wait/notifyAll
-   ├─ LectorSecuencial.java  Lectura por bloques sobre RandomAccessFile
-   ├─ EscritorBloques.java   Escritura por bloques sobre RandomAccessFile
-   ├─ CabeceraArchivo.java   Cabecera de cada Fnnn.dat
-   ├─ Ordenamiento.java      Merge sort propio
-   ├─ ListaLong.java         Arreglo dinámico + búsqueda binaria
-   ├─ Bytes.java             Codificación de enteros y cadenas
-   └─ Consola.java           Salida sincronizada con nombre de hilo
+   ├─ Main                       comandos, menú y demo
+   ├─ Formato, Dominio, Registro formato binario, catálogos del Rímac, decodificación
+   ├─ CabeceraArchivo, Metadata  cabeceras y repositorio de metadatos
+   ├─ LectorSecuencial, EscritorBloques, Bytes   E/S por bloques sobre RandomAccessFile
+   ├─ Generador                  bitácora de monitoreo (paralelo por archivo)
+   ├─ Indexador, Indice          INDEX() y búsqueda binaria en disco
+   ├─ Eliminador, Compactador, Recuperador       purga lógica, PACK() y recuperación
+   ├─ Verificador                consistencia metadata <-> datos <-> índice
+   ├─ PoolHilos, ColaSincronizada                paralelismo explícito
+   ├─ ServidorConsultas          clientes concurrentes sobre una cola sincronizada
+   ├─ ServidorWeb, Operaciones, Json             API HTTP y operaciones en segundo plano
+   ├─ Benchmark, PruebaE2E, PruebaWeb            medición y pruebas E2E
+   └─ Ordenamiento, ListaLong, Consola           utilidades propias
 ```
-
-Las carpetas `out/` (clases compiladas) y `datos/` (archivos generados) se
-crean al ejecutar; no hace falta subirlas.
-
----
-
-## Qué muestra la demo
-
-1. **Generar** — archivos binarios F1…Fn con registros de longitud variable.
-2. **INDEX()** — cada línea lleva el nombre del hilo que la hizo (`[index-3]`, `[fusion-5]`).
-3. **Metadata** — esquema de registros, archivos e índices.
-4. **Acceso directo** — búsqueda por `id` y por `pid` contando las lecturas (≈ log₂ n).
-5. **Eliminación lógica** — purga de procesos cancelados: quedan marcados, no borrados.
-6. **Benchmark** — INDEX y PACK con 1, 2, 4, 8 hilos; speedup y eficiencia.
-7. **PACK()** — eliminación física, recuperación de espacio y reindexación paralela.
-8. **Verificación** — cada referencia del índice apunta al registro correcto.
-9. **Consultas después de compactar** — mismo registro, nuevo offset.
-10. **Servidor de consultas concurrentes** — varios clientes envían búsquedas a
-    una cola sincronizada; los hilos servidores responden y las respuestas
-    llegan fuera del orden de envío.
-
-La prueba **E2E** (`e2e.bat`) repite un escenario medio-duro sobre archivos
-reales (5 × 16 MB, tras PACK): 8 clientes × 120 consultas con ids/pids
-existentes e inexistentes, verifica cada respuesta leyendo el registro
-apuntado desde el disco y escribe el artefacto `resultados/servidor_e2e.txt`
-con el resultado **PASS/FAIL** (código de salida 0 solo si todo pasa).
 
 ## Integrantes
 

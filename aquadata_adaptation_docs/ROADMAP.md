@@ -47,115 +47,137 @@
 
 ## Fase 2 — Persistencia y acceso directo
 
-- [ ] Auditar el uso actual de `RandomAccessFile`, `seek`, lectura/escritura y conversión TXT/DAT.
-- [ ] Conservar y corregir la implementación existente donde sea adecuada.
-- [ ] Implementar lectura y escritura de registros variables mediante offsets válidos.
-- [ ] Añadir validación de límites, longitudes, encoding y archivos truncados.
-- [ ] Asegurar cierre de recursos y manejo de excepciones.
-- [ ] Evitar cargar el repositorio completo en memoria.
-- [ ] Definir un conjunto de datos reproducible y un generador controlado solo si hace falta.
+- [x] Auditar el uso actual de `RandomAccessFile`, `seek`, lectura/escritura y conversión TXT/DAT.
+- [x] Conservar y corregir la implementación existente donde sea adecuada.
+- [x] Implementar lectura y escritura de registros variables mediante offsets válidos.
+- [x] Añadir validación de límites, longitudes, encoding y archivos truncados.
+- [x] Asegurar cierre de recursos y manejo de excepciones.
+- [x] Evitar cargar el repositorio completo en memoria.
+- [x] Definir un conjunto de datos reproducible y un generador controlado solo si hace falta.
 
 **Entregable:** repositorio persistente que permite acceso aleatorio y lectura de registros variables.  
 **Cierre:** E2E de lectura secuencial y aleatoria con registros de longitudes distintas, archivo grande y entradas inválidas.
 
+**Evidencia:** formato v2 con ranuras de ancho fijo W = 248 bytes (máximo del esquema) y registros/campos variables (ADR-002 en `docs/MODELO_DATOS.md`, sección 3.1). `resultados/e2e_aquadata.txt` paso 2: acceso por posición al primer, medio y último registro de cada lote; rechazo de referencia desalineada, posición fuera de rango y archivo truncado. Lectura por bloques de 1 MB (`LectorSecuencial`), nunca el repositorio completo en memoria.
+
 ## Fase 3 — Metadatos y operación de archivos
 
-- [ ] Implementar o adaptar el catálogo de componentes `F1..Fn`.
-- [ ] Registrar estructura, tamaño, versión, cantidad de registros y estado de cada archivo.
-- [ ] Establecer cómo se recupera el catálogo ante un cierre inesperado.
-- [ ] Validar coherencia entre catálogo y archivos físicos.
-- [ ] Exponer operaciones de exploración y consulta desde el backend.
+- [x] Implementar o adaptar el catálogo de componentes `F1..Fn`.
+- [x] Registrar estructura, tamaño, versión, cantidad de registros y estado de cada archivo.
+- [x] Establecer cómo se recupera el catálogo ante un cierre inesperado.
+- [x] Validar coherencia entre catálogo y archivos físicos.
+- [x] Exponer operaciones de exploración y consulta desde el backend.
 
 **Entregable:** catálogo de metadatos consistente y consultable.  
 **Cierre:** E2E que crea/abre varios componentes, reinicia la aplicación y verifica persistencia del catálogo.
 
+**Evidencia:** `metadata.cat` con escritura atómica y marca de fin, `Metadata.reconstruir` y `Recuperador`. E2E paso 4: catálogo borrado y luego corrompido, reconstruido desde las cabeceras e idéntico al original; el servidor ejecuta la recuperación al arrancar. API `GET /api/archivos`, `/api/archivos/{n}/registros`, `/api/registro`.
+
 ## Fase 4 — INDEX
 
-- [ ] Auditar `DataIndex.java` y determinar qué algoritmo y formato implementa actualmente.
-- [ ] Comparar su comportamiento con el requisito de índices por campo.
-- [ ] Diseñar estructura persistente de índices con referencias a posiciones de registros.
-- [ ] Implementar construcción de índices sin delegar el algoritmo central a una biblioteca opaca.
-- [ ] Implementar búsqueda/consulta por índice.
-- [ ] Permitir reconstrucción y validación de índices.
-- [ ] Medir tiempo, volumen procesado y uso de recursos.
-- [ ] Mantener una referencia serial para comparar equivalencia cuando se implemente la versión paralela.
+- [x] Auditar `DataIndex.java` y determinar qué algoritmo y formato implementa actualmente.
+- [x] Comparar su comportamiento con el requisito de índices por campo.
+- [x] Diseñar estructura persistente de índices con referencias a posiciones de registros.
+- [x] Implementar construcción de índices sin delegar el algoritmo central a una biblioteca opaca.
+- [x] Implementar búsqueda/consulta por índice.
+- [x] Permitir reconstrucción y validación de índices.
+- [x] Medir tiempo, volumen procesado y uso de recursos.
+- [x] Mantener una referencia serial para comparar equivalencia cuando se implemente la versión paralela.
 
 **Entregable:** `INDEX` persistente, consultable y medible.  
 **Cierre:** E2E de creación de índices, búsqueda de casos conocidos, validación de offsets y reconstrucción tras reinicio.
 
+**Evidencia:** `DataIndex.java` ordena en memoria una matriz `P[i][k]` con burbuja; se conservó su idea (una columna por campo en un solo índice) y se llevó a disco: `indice.idx` con 5 columnas (`id`, `estacion`, `parametro`, `fecha`, `cuenca`), ordenamiento externo propio y búsqueda binaria con `seek`. E2E paso 3: conteos de las 5 columnas iguales a un recorrido secuencial independiente, 50 ids conocidos encontrados, índice serial = paralelo por SHA-256; paso 7: reconstrucción tras PACK. `GET /api/consultas` informa lecturas del índice frente a log₂ N.
+
 ## Fase 5 — PACK
 
-- [ ] Definir estados de registro y la marca de eliminación.
-- [ ] Diseñar estrategia segura para generar el archivo compacto sin destruir prematuramente el original.
-- [ ] Copiar únicamente registros activos y preservar su contenido.
-- [ ] Actualizar offsets, índices y metadatos después de la compactación.
-- [ ] Incorporar manejo de errores, interrupción y recuperación.
-- [ ] Evitar compactaciones simultáneas incompatibles con lecturas/escrituras.
-- [ ] Medir tamaño antes/después y tiempo de ejecución.
+- [x] Definir estados de registro y la marca de eliminación.
+- [x] Diseñar estrategia segura para generar el archivo compacto sin destruir prematuramente el original.
+- [x] Copiar únicamente registros activos y preservar su contenido.
+- [x] Actualizar offsets, índices y metadatos después de la compactación.
+- [x] Incorporar manejo de errores, interrupción y recuperación.
+- [x] Evitar compactaciones simultáneas incompatibles con lecturas/escrituras.
+- [x] Medir tamaño antes/después y tiempo de ejecución.
 
 **Entregable:** `PACK` consistente y recuperable.  
 **Cierre:** E2E con registros activos/eliminados, registros de longitud variable, múltiples archivos, fallo simulado en una etapa segura y verificación de que no se pierden datos activos.
 
+**Evidencia:** PACK con fase A paralela validada, `pack.journal` y commit atómico; `Recuperador` hace roll-forward o limpia temporales; candado de lectura/escritura en el servidor. E2E paso 6: corte real en una JVM hija antes y después del journal, huella SHA-256 del contenido activo idéntica antes y después, espacio recuperado = ranuras eliminadas, y un PACK nuevo rechazado mientras exista journal.
+
 ## Fase 6 — Paralelismo y coordinación
 
-- [ ] Definir unidades independientes de trabajo para `INDEX` y `PACK`.
-- [ ] Documentar dependencias, particionamiento, sincronización y recursos compartidos.
-- [ ] Implementar ejecución paralela con hilos explícitos cuando sea apropiado al modelo del curso.
-- [ ] Evitar carreras sobre archivos, índices, metadatos y archivos temporales.
-- [ ] Auditar `SynchronizedQueue.java` y reutilizar su idea solo si encaja con el flujo LSDFMS.
-- [ ] Definir propagación de errores y cancelación de tareas.
-- [ ] Comparar resultados seriales y paralelos.
-- [ ] Medir speedup y explicar límites de escalabilidad.
+- [x] Definir unidades independientes de trabajo para `INDEX` y `PACK`.
+- [x] Documentar dependencias, particionamiento, sincronización y recursos compartidos.
+- [x] Implementar ejecución paralela con hilos explícitos cuando sea apropiado al modelo del curso.
+- [x] Evitar carreras sobre archivos, índices, metadatos y archivos temporales.
+- [x] Auditar `SynchronizedQueue.java` y reutilizar su idea solo si encaja con el flujo LSDFMS.
+- [x] Definir propagación de errores y cancelación de tareas.
+- [x] Comparar resultados seriales y paralelos.
+- [x] Medir speedup y explicar límites de escalabilidad.
 
 **Entregable:** motor paralelo verificable para las operaciones seleccionadas.  
 **Cierre:** E2E de escenario medio/alto con varios archivos y particiones; resultados equivalentes; artefacto con métricas y logs.
 
+**Evidencia:** fase 1 de INDEX con paralelismo de datos (tramos de 262 144 ranuras repartidos por `ColaSincronizada`) y fase 2 con paralelismo funcional (un hilo por índice escribiendo regiones disjuntas del mismo archivo), según las notas del profesor del 19/11. `resultados/benchmark.csv` (1 GB, 8 archivos): INDEX 1 803 → 707 ms (2,55×), PACK 1 248 → 454 ms (2,75×), índice idéntico al serial con 1, 2, 4, 8 y 16 hilos. Límites explicados en `docs/INFORME_FINAL.md`, sección 8.
+
 ## Fase 7 — Interfaz y experiencia AquaData
 
-- [ ] Inspeccionar la interfaz existente antes de rediseñarla.
-- [ ] Aplicar la dirección visual aprobada: Ambiental / Sostenible.
-- [ ] Conservar rutas y componentes que ya funcionen.
-- [ ] Construir vistas de resumen, archivos, índices, operaciones, monitoreo e historial según el alcance real.
-- [ ] Conectar la interfaz a estados y métricas reales del backend.
-- [ ] Distinguir claramente estado disponible, ejecutando, completado y fallido.
-- [ ] Añadir estados vacíos, carga, error y confirmación para operaciones destructivas.
+- [x] Inspeccionar la interfaz existente antes de rediseñarla.
+- [x] Aplicar la dirección visual aprobada: Ambiental / Sostenible.
+- [x] Conservar rutas y componentes que ya funcionen.
+- [x] Construir vistas de resumen, archivos, índices, operaciones, monitoreo e historial según el alcance real.
+- [x] Conectar la interfaz a estados y métricas reales del backend.
+- [x] Distinguir claramente estado disponible, ejecutando, completado y fallido.
+- [x] Añadir estados vacíos, carga, error y confirmación para operaciones destructivas.
 
 **Entregable:** interfaz integrada y coherente con el motor LSDFMS.  
 **Cierre:** E2E desde la interfaz para explorar archivos, ejecutar INDEX/PACK y consultar el resultado real.
 
+**Evidencia:** interfaz `web/` (Ambiental / Sostenible, sin CDN) con los nueve módulos conectados a la API real, confirmación de operaciones destructivas, estados ejecutando/completado/fallido, progreso por tareas y log por hilo. `resultados/e2e_web.txt` (30 comprobaciones, PASS) recorre la API en el orden de la interfaz; `resultados/capturas/` muestra inicio, consulta por rango de fechas, acceso directo a un registro eliminado, benchmark y PACK sobre 1 GB ejecutados desde el navegador.
+
 ## Fase 8 — Despliegue cloud
 
-- [ ] Confirmar la topología exigida por el profesor antes de elegir infraestructura.
-- [ ] Preparar configuración por entorno y eliminar rutas/IP codificadas.
+- [x] Confirmar la topología exigida por el profesor antes de elegir infraestructura.
+- [x] Preparar configuración por entorno y eliminar rutas/IP codificadas.
 - [ ] Desplegar primero en el mínimo entorno remoto que satisfaga la decisión confirmada.
-- [ ] Si se requiere multi-nodo, definir protocolo de comunicación, distribución de tareas, fallos de nodo y coordinación.
+- [x] Si se requiere multi-nodo, definir protocolo de comunicación, distribución de tareas, fallos de nodo y coordinación. (No aplica: se confirmó un solo servidor.)
 - [ ] Si se usa un solo servidor virtual, demostrar que las operaciones se ejecutan remotamente y que el paralelismo se produce dentro del servidor.
-- [ ] Documentar acceso, configuración, logs, persistencia y recuperación.
+- [x] Documentar acceso, configuración, logs, persistencia y recuperación.
 
 **Entregable:** ejecución remota reproducible.  
 **Cierre:** E2E desplegado en cloud, con evidencia del host/entorno y ejecución real de INDEX y PACK.
 
+**Evidencia y estado:** topología de un servidor virtual (notas del profesor: "se puede asumir un solo servidor", "los procesos deben estar en la nube"). Configuración solo por variables de entorno; `Dockerfile` construido y E2E completa dentro del contenedor Linux en PASS (`resultados/contenedor/e2e_aquadata_contenedor.txt`); el servidor exige `AQUADATA_TOKEN` para escuchar en la red; `deploy/desplegar.sh` (instalar / evidencia) y `deploy/operacion.sh` probados contra el contenedor. **Bloqueo:** la instalación en la VM del equipo y la evidencia remota (`resultados/cloud/`) esperan autorización para usar ese servidor; se ejecutan con `deploy/desplegar.sh instalar|evidencia usuario@IP clave`.
+
 ## Fase 9 — Rendimiento, robustez y entrega
 
-- [ ] Ejecutar escenarios con distintos tamaños y configuraciones.
-- [ ] Comparar serial/paralelo con el mismo conjunto de datos y condiciones.
-- [ ] Verificar integridad de datos e índices después de cada operación.
-- [ ] Documentar limitaciones, métricas, decisiones y resultados.
-- [ ] Revisar que README y documentación reflejen lo realmente implementado.
-- [ ] Ejecutar E2E final de dificultad media/alta y guardar artefacto repetible.
-- [ ] Preparar demostración académica del problema, solución, paralelismo y resultados.
+- [x] Ejecutar escenarios con distintos tamaños y configuraciones.
+- [x] Comparar serial/paralelo con el mismo conjunto de datos y condiciones.
+- [x] Verificar integridad de datos e índices después de cada operación.
+- [x] Documentar limitaciones, métricas, decisiones y resultados.
+- [x] Revisar que README y documentación reflejen lo realmente implementado.
+- [x] Ejecutar E2E final de dificultad media/alta y guardar artefacto repetible.
+- [x] Preparar demostración académica del problema, solución, paralelismo y resultados.
 
 **Entregable:** versión demostrable, documentada y reproducible.
 
+**Evidencia:** escenarios de 4×8 MB, 5×16 MB, 8×64 MB (demo) y 8×128 MB (benchmark); E2E del motor y de la API en PASS; E2E dentro del contenedor Linux en PASS; documentación actualizada (`proyecto-simulador/README.md`, `docs/MODELO_DATOS.md`, `docs/CONTRATO_API.md`, `docs/INFORME_FINAL.md`, `docs/DESPLIEGUE_CLOUD.md`). No se ejecutó un volumen de 20 GB en esta máquina (ver decisiones).
+
 ## Decisiones bloqueantes
 
-- [ ] Confirmar si Cloud Computing requiere un único servidor virtual o varios nodos.
-- [ ] Confirmar si 20 GB es objetivo de diseño o exigencia.
-- [ ] Confirmar el formato final y la estructura de los registros variables.
-- [ ] Confirmar la selección y semántica de los cinco índices.
+- [x] Confirmar si Cloud Computing requiere un único servidor virtual o varios nodos. Un servidor virtual, con los procesos ejecutándose en la nube (notas del 19/11/2026).
+- [ ] Confirmar si 20 GB es objetivo de diseño o exigencia. Se trata como objetivo de diseño: el motor trabaja por bloques y tramos, pero lo medido llega a 1 GB.
+- [x] Confirmar el formato final y la estructura de los registros variables. Ranuras del tamaño del registro máximo con registros y campos variables ("tiene que haber desperdicio de memoria; se trabaja con el máximo de los registros").
+- [x] Confirmar la selección y semántica de los cinco índices. Un solo índice con cinco columnas, cada una construida por su hilo ("1 solo índice", "cada índice un hilo").
 
 ## Registro de hitos
 
 | Fecha | Hito | Commit | Evidencia | Estado |
 |---|---|---|---|---|
 | 2026-12-15 | Fase 0: auditoría y línea base | `docs: add baseline audit and roadmap status` | `docs/AUDITORIA_INICIAL.md`, `resultados/baseline_e2e_inicial.txt` (PASS) | Completado |
+| 2026-12-15 | Fase 1: modelo de datos y contrato de API | `docs: define AquaData data model and API contract` | `docs/MODELO_DATOS.md`, `docs/CONTRATO_API.md` | Completado |
+| 2026-12-16 | Fases 2 a 6: motor v2 del Rímac (ranuras, índice de 5 columnas, PACK recuperable) | `feat: migrate LSDFMS engine to AquaData v2 slot format` | `resultados/e2e_aquadata.txt` (PASS) | Completado |
+| 2026-12-16 | Fase 7: interfaz web y E2E de la API | `feat: add AquaData web interface and HTTP E2E`, `fix: reject non-local Host headers when the API runs without a token` | `resultados/e2e_web.txt` (PASS), `resultados/capturas/` | Completado |
+| 2026-12-16 | Fase 6: benchmark serial vs paralelo en 1 GB | `test: record serial vs parallel benchmark on 1 GB` | `resultados/benchmark.csv` | Completado |
+| 2026-12-16 | Fase 8: imagen Docker y scripts de despliegue | `feat: add container image and single-VM deployment scripts`, `fix: keep the operations token off HTTP and the command line in deploy scripts` | `resultados/contenedor/e2e_aquadata_contenedor.txt` (PASS) | Despliegue en la VM pendiente de autorización |
+| 2026-12-16 | Fase 9: documentación final | `docs: rewrite README and final report for the Rimac case` | `proyecto-simulador/README.md`, `docs/INFORME_FINAL.md` | Completado |

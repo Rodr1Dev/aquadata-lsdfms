@@ -71,7 +71,7 @@ Esta es una organización lógica objetivo. El agente debe adaptarla al lenguaje
 
 La solución debe hacer visible qué trabajo se ejecuta en paralelo, cómo se divide, qué recursos comparte y cómo se evita la corrupción de archivos. Debe existir una comparación válida entre procesamiento serial y paralelo, usando los mismos datos y verificando equivalencia de resultados.
 
-La topología cloud (un servidor virtual o varios nodos) se documentará cuando se confirme con el profesor.
+La topología confirmada es un servidor virtual cloud donde se ejecutan el backend y todos los hilos de INDEX y PACK (ver `proyecto-simulador/docs/DESPLIEGUE_CLOUD.md`).
 
 ## Datos y escala
 

@@ -1,332 +1,127 @@
-# Informe de avance (50 %)
+# AquaData LSDFMS — Informe del trabajo de aplicación
 
-## Indexación y compactación paralela de un LSDFMS
-
-**Caso de aplicación:** bitácora de contabilidad de procesos de un centro de cómputo de tiempo compartido
-**Curso:** Programación Concurrente y Paralela · **Modalidad:** grupal
-**Integrantes:** Tejeda Sebastian · Arroyo Luis · Dulanto Gianpierre · Morales Luis · Bizarro Luis
-
----
+**Curso:** Programación Concurrente y Paralela
+**Tema:** Indexación y compactación de datos a gran escala
+**Caso de aplicación:** bitácora de monitoreo de calidad del agua del río Rímac
+**Integrantes:** Tejeda Sebastian, Arroyo Luis, Dulanto Gianpierre, Morales Luis, Bizarro Luis
 
 ## 1. Problema
 
-Estudiar, analizar, diseñar e implementar una solución de computación paralela
-que optimice el rendimiento de un *Large Scale Data File Management System*
-(LSDFMS) mediante dos operaciones:
+El enunciado define un LSDFMS como una sucesión de archivos F1, F2, …, FN de acceso directo, con registros y campos de longitud variable, administrados mediante un repositorio de metadatos y con estructuras de índices que permiten llegar a cualquier registro en tiempo logarítmico. Se pide estudiar, diseñar e implementar una solución paralela para dos operaciones: INDEX() y PACK().
 
-- **INDEX()** — indexación del LSDFMS.
-- **PACK()** — compactación del LSDFMS.
+En una primera versión usamos como caso la bitácora de un centro de cómputo de tiempo compartido. Resultó confusa: los datos hablaban de "procesos" (por ejemplo, 24 085 procesos en un archivo) y en la revisión se entendía que eran hilos o procesos del propio programa. Cambiamos el caso por uno donde los datos no se confunden con la ejecución: el monitoreo de calidad del agua del río Rímac, que además es uno de los ejemplos que el profesor mencionó en clase (sensores en el cauce, SEDAPAL).
 
-El LSDFMS es una sucesión de archivos F1, F2, … FN en modo de acceso directo,
-con registros y campos de longitud variable, gestionados con un repositorio de
-metadata, y debe estar asociado a un caso real.
+## 2. El caso del río Rímac
 
-## 2. Caso real: contabilidad de procesos de un sistema Time Sharing
+Doce puntos de muestreo recorren el valle, desde Chicla (3 750 msnm) hasta la desembocadura en el Callao, agrupados en Cuenca Alta, Media y Baja. En cada ronda de 15 minutos las sondas en línea miden pH, turbidez, oxígeno disuelto, conductividad y temperatura; cada dos horas llegan los resultados de laboratorio de DBO5, plomo, cadmio, arsénico, coliformes termotolerantes y nitratos. Cuando un valor supera el umbral de alerta se escribe un registro de alerta con la acción sugerida (avisar a OEFA, ajustar el coagulante en La Atarjea, revisar colectores).
 
-En el trabajo anterior construimos un **Simulador de Time Sharing**: un
-procesador que atiende muchos procesos repartiendo el tiempo en turnos. Un
-centro de cómputo real que trabaja así (por ejemplo, los servidores de
-laboratorio de una facultad) necesita guardar **qué pasó con cada proceso**:
-quién lo lanzó, cuánta CPU y memoria usó, cuántos turnos recibió y cómo
-terminó. Esa bitácora sirve para facturar el uso por usuario, auditar
-cancelaciones y diagnosticar el planificador. Los sistemas operativos reales
-lo llaman *process accounting*.
+Hay tres tipos de registro con estructuras y longitudes distintas (medición, ficha de estación, alerta), y dentro de cada uno hay campos numéricos de tamaño fijo y cadenas de longitud variable (unidad, método, observación, nombre, mensaje). Eso cubre lo que el enunciado llama longitud de registro variable y longitud de campo variable.
 
-Esta bitácora crece sin parar (un servidor genera millones de registros por
-día), y por eso es un problema de datos a gran escala:
+Los valores son sintéticos pero no aleatorios sueltos: siguen el gradiente aguas abajo (más turbidez, sales, materia orgánica y coliformes; menos oxígeno), la temporada de lluvias de diciembre a abril, el ciclo diario de temperatura y episodios de relaves en la cuenca alta, huaicos y descargas urbanas. Los umbrales se inspiran en los ECA para agua (D.S. 004-2017-MINAM) de forma simplificada. No presentamos estos datos como oficiales.
 
-| Necesidad del centro de cómputo | Operación del LSDFMS |
+## 3. Indicaciones del profesor y cómo se atienden
+
+| Indicación | Implementación |
 |---|---|
-| "Muéstrame todo el historial del proceso X" | Búsqueda por índice `pid` |
-| "¿Qué es el registro N del reporte?" | Búsqueda por índice `id` |
-| "Los procesos cancelados no se facturan: quítalos" | Eliminación lógica masiva |
-| "El disco se llena con registros ya descartados" | **PACK()** |
-| "Tras compactar, las consultas deben seguir funcionando" | **INDEX()** (reindexación) |
+| Caso real, datos con sentido, no un TXT | Bitácora del Rímac en archivos binarios con cabecera y esquema |
+| Varios componentes F1..Fn en disco | `F001.dat … Fnnn.dat`; probado con 1 GB (8 × 128 MB); el generador admite hasta 999 archivos |
+| Acceso directo (RAF) | `RandomAccessFile` con `seek`; ranura i en `80 + (i-1)·W` |
+| "Tiene que haber desperdicio de memoria; se trabaja con el máximo de los registros" | Ranuras de ancho fijo W = 248 bytes, el máximo del esquema; el relleno (~50 %) se mide y se muestra |
+| Metadata | `metadata.cat` (esquema, archivos, relleno, índice), escritura atómica, reconstrucción |
+| "1 solo índice", "cada índice un hilo" | Un archivo `indice.idx` con una columna por campo; en la fase 2 de INDEX cada columna la escribe su propio hilo |
+| "Particiona la data", "paralelismo funcional y a nivel de datos" | Fase 1 de INDEX reparte tramos de ranuras entre hilos (datos); fase 2 asigna un hilo por índice (funcional) |
+| PACK elimina físicamente lo marcado | Purga lógica + PACK paralelo con journal y recuperación |
+| Evidenciar paralelismo | Logs con el nombre de cada hilo, monitoreo de hilos en la interfaz, benchmark 1..16 hilos |
+| Programar desde cero | Ordenamiento, mezcla de k vías, montículo, búsqueda binaria, cola sincronizada y JSON propios; sin librerías externas |
+| "Los procesos deben estar en la nube / servidor remoto" | Servicio web empaquetado (Docker y systemd) para una VM cloud; ver sección 9 |
 
-**Los datos no son aleatorios.** El generador ejecuta la misma lógica del
-simulador (cola de listos, cuota por prioridad, estados READY / WAIT / CANCEL /
-FINISH) y escribe lo que va ocurriendo. Cada proceso deja una historia
-coherente:
+## 4. Almacenamiento: ranuras de ancho fijo con registros variables
 
-```text
-EVENTO  ADMITIDO   "Admitido en memoria: 256 KB, particion 47, usuario eflores"
-TURNO   #1  duracion=120ms  restante=80ms  -> READY
-TURNO   #2  duracion=80ms   restante=0ms   -> FINISH
-EVENTO  FINISH     "Finalizado con codigo de salida 0 tras 2 turnos"
-PROCESO usuario=eflores nombre=matlab estado=FINISH cpu=200ms turnos=2
-        comando="matlab -batch simulacion_cauce_rimac_424"
-```
+Cada archivo tiene una cabecera de 80 bytes (número de archivo, generación, ancho de ranura, ranuras ocupadas, eliminados, bytes útiles, fin de datos, rango de id) seguida de ranuras de 248 bytes. Un registro ocupa los primeros `longitud` bytes de su ranura; el resto es relleno.
 
-Cada archivo **Fk es la bitácora del servidor k** del centro de cómputo. Como
-permitió el profesor, todos los archivos residen en una sola máquina.
+Partimos de un formato empaquetado (registro tras registro, sin huecos). Lo cambiamos por las ranuras por tres razones. Primero, es lo que pidió el profesor y lo que hacen `Create_RAF` y `Demo_RAF2`. Segundo, con ranuras fijas la posición de cualquier registro se calcula, y eso permite partir un mismo archivo entre varios hilos: el tramo de ranuras [a, b) empieza en `80 + a·W` y se lee sin tocar lo anterior. Con el formato empaquetado solo se podía repartir por archivo completo, y con pocos archivos sobraban hilos. Tercero, una referencia que no cae en el inicio de una ranura se detecta de inmediato.
 
-## 3. Diseño del LSDFMS
+El precio es el relleno: en un repositorio de 1 059 MB, 537 MB son relleno (50,7 %). La interfaz lo muestra junto al espacio ocupado por registros eliminados, que es lo que PACK recupera.
 
-```text
-datos/
-├─ metadata.cat            Repositorio de metadata
-├─ F001.dat … F008.dat     Datos (un archivo por servidor)
-├─ indice_id_p01..pNN.idx  Índice primario por id, particionado
-└─ indice_pid_p01..pNN.idx Índice secundario por pid, particionado
-```
+## 5. INDEX(): diseño paralelo
 
-Todos son **archivos binarios** leídos y escritos con `RandomAccessFile`.
+El índice no copia datos: cada entrada mide 16 bytes (clave y ubicación = número de archivo << 48 | offset). Todas las columnas tienen N entradas (N = registros activos), así que la columna k empieza en `32 + k·N·16` y la búsqueda binaria salta con `seek` a la entrada que necesita. Una consulta sobre 4,4 millones de entradas hace unas 22 lecturas para ubicar la clave.
 
-### 3.1 Archivo de datos
+La construcción es un ordenamiento externo en dos fases:
 
-`[cabecera 64 bytes][registro][registro]…`
+**Fase 1 — paralelismo de datos.** Las ranuras de todos los archivos se parten en tramos de 262 144. Los tramos se ponen en una `ColaSincronizada` y los hilos `index-1 … index-N` los van tomando. Cada hilo lee su tramo con un buffer propio de 1 MB, extrae las cinco claves de cada registro activo, ordena cada campo con un merge sort propio y escribe cinco runs. No hay datos compartidos durante el trabajo: cada tarea escribe en sus propios archivos y en su propia casilla de un arreglo; el único contador compartido (registros activos) se actualiza dentro de un bloque `synchronized`.
 
-La cabecera guarda: número de archivo, generación (aumenta con cada PACK),
-total de registros, registros y bytes eliminados lógicamente, fin de datos e
-id mínimo y máximo.
+**Fase 2 — paralelismo funcional.** Se lanzan cinco hilos con nombre: `indice-id`, `indice-estacion`, `indice-parametro`, `indice-fecha` e `indice-cuenca`. Cada uno fusiona los runs de su campo con un montículo propio (mezcla de k vías) y escribe su columna en el mismo archivo `indice.idx.tmp`. Como el tamaño de cada columna se conoce al terminar la fase 1, las regiones están calculadas de antemano y no se solapan; cada hilo abre su propio `RandomAccessFile`, de modo que no hace falta sincronizar escrituras.
 
-### 3.2 Registro de longitud variable
+**Coordinación y errores.** `PoolHilos` crea los hilos a mano (sin `ExecutorService`). Si una tarea falla, se vacía la cola, se espera a los demás hilos y la excepción sube al coordinador; el índice anterior no se toca porque el nuevo se escribe en un temporal y solo al final, tras comprobar que cada columna tiene N entradas, se reemplaza de forma atómica.
 
-| Offset | Tipo | Campo | Significado |
-|---|---|---|---|
-| 0 | int32 | longitud | Tamaño total del registro: **así se delimita** |
-| 4 | byte | tipo | 1 = PROCESO, 2 = TURNO, 3 = EVENTO |
-| 5 | byte | marca | 0 = activo, 1 = eliminado lógicamente |
-| 6 | int64 | id | Clave única del registro |
-| 14 | int64 | pid | Proceso al que pertenece |
-| 22 | int64 | timestamp | Instante del hecho (ms) |
-| 30 | … | carga útil | Depende del tipo |
+**Referencia serial.** Con un hilo todo se ejecuta en secuencia. Como las columnas quedan ordenadas por (clave, ubicación), el archivo serial y el paralelo son idénticos byte a byte; el benchmark y la E2E lo comprueban con SHA-256.
 
-| Tipo | Campos de la carga útil | Tamaño |
+## 6. Eliminación lógica, PACK() y recuperación
+
+La purga recorre los archivos en paralelo (un hilo por archivo) y cambia el byte de marca de los registros que cumplen el criterio: estación dada de baja, parámetro invalidado, nivel o antigüedad. Las fichas de estación nunca se purgan. Cada hilo actualiza solo la cabecera de su archivo.
+
+PACK sigue un protocolo en cuatro pasos:
+
+1. Fase A en paralelo: cada hilo copia a `Fk.dat.tmp` solo las ranuras activas, escribe la cabecera con la generación siguiente, hace `fsync` y valida el temporal (tamaño, generación y que lo leído coincida con lo declarado).
+2. Se escribe `pack.journal` con cada archivo y la generación esperada. Es el punto de confirmación.
+3. Cada temporal reemplaza a su original con un `move` atómico.
+4. Se borra el índice (las posiciones cambiaron), se actualiza la metadata y se borra el journal. Luego se reindexa en paralelo.
+
+Si el proceso muere antes del journal, los originales siguen intactos y la recuperación borra los temporales. Si muere después, la recuperación termina los reemplazos con los temporales ya validados. Mientras exista un journal no se acepta otro PACK. La E2E lo prueba lanzando `pack --fallo pre` y `pack --fallo mid` en una JVM hija que se corta con `Runtime.halt`, y comprueba que la huella SHA-256 del contenido activo es la misma antes y después.
+
+## 7. Consultas concurrentes
+
+El servidor de consultas reproduce el esquema de cola sincronizada visto en clase: varios clientes envían solicitudes (ficha por id o "qué se midió en esta ronda" por fecha) a una `ColaSincronizada`; los hilos servidores las resuelven contra el índice y dejan la respuesta en el buzón del cliente, sin respetar el orden de llegada. Cada respuesta se verifica leyendo el registro directamente del disco. En la E2E, 8 clientes × 120 consultas: 960 respuestas, 0 errores, 742 fuera de orden, latencia media del servidor 317 µs.
+
+La interfaz web usa el pool de hilos del servidor HTTP del JDK para atender varias solicitudes a la vez (paralelismo implícito) y ejecuta las operaciones del LSDFMS en un hilo propio que usa `PoolHilos` (paralelismo explícito). Un candado de lectura/escritura impide que una consulta lea un archivo que PACK está reemplazando.
+
+## 8. Resultados
+
+Benchmark sobre 1 059 MB (8 archivos, 4 478 931 registros), Windows 11, Ryzen 7 7435HS (8 núcleos físicos, 16 lógicos), SSD, mejor de 3 corridas (`resultados/benchmark.csv`):
+
+| Hilos | INDEX | Fase 1 | Fase 2 | Speedup INDEX | PACK (fase A) | Speedup PACK | Índice = serial |
+|---|---|---|---|---|---|---|---|
+| 1 | 1 803 ms | 1 272 ms | 530 ms | 1,00 | 1 248 ms | 1,00 | sí |
+| 2 | 1 116 ms | 804 ms | 312 ms | 1,62 | 862 ms | 1,45 | sí |
+| 4 | 797 ms | 495 ms | 302 ms | 2,26 | 583 ms | 2,14 | sí |
+| 8 | 707 ms | 382 ms | 325 ms | 2,55 | 454 ms | 2,75 | sí |
+| 16 | 739 ms | 347 ms | 391 ms | 2,44 | 461 ms | 2,71 | sí |
+
+Lectura de los números:
+
+- La fase 1 escala hasta 3,7× con 16 hilos: es trabajo de CPU (extraer claves y ordenar) sobre tramos independientes.
+- La fase 2 pasa de 530 ms a unos 300 ms y no mejora más: son cinco hilos como máximo (uno por índice) y su trabajo es sobre todo escribir 340 MB de índice, así que manda el ancho de banda del disco. Con 16 hilos empeora un poco porque compite con más actividad de E/S y de recolección de memoria.
+- PACK es casi pura E/S (leer 1 GB y escribir otro tanto); se estanca a partir de 8 hilos porque solo hay 8 archivos y porque el disco se satura.
+- Por la ley de Amdahl, con una parte que no escala (escrituras al disco, fusión limitada a cinco hilos) el speedup total queda en 2,5×; la eficiencia cae del 81 % con 2 hilos al 32 % con 8.
+
+## 9. Despliegue en la nube
+
+El profesor indicó que los procesos deben correr en un servidor remoto y que se puede asumir un solo servidor. Adoptamos un servidor virtual: la misma JVM atiende la API y ejecuta INDEX y PACK con todos sus hilos en la VM. No lo presentamos como clúster: los hilos comparten la memoria y el disco de una máquina.
+
+Preparado y verificado:
+
+- imagen Docker (`Dockerfile`) construida localmente; la E2E completa dentro del contenedor Linux dio PASS;
+- sin `AQUADATA_TOKEN` el servidor se niega a escuchar en la red; con token, las operaciones exigen la cabecera correspondiente;
+- `deploy/desplegar.sh instalar` instala Java, la aplicación y el servicio systemd en una VM Ubuntu por SSH, y `deploy/desplegar.sh evidencia` ejecuta generar, INDEX, purga, PACK y verificación en la VM por la API, corre la E2E remota y trae los artefactos con sus SHA-256.
+
+La instalación en la VM del equipo y la evidencia remota quedan pendientes de autorización para usar ese servidor (detalle en `docs/DESPLIEGUE_CLOUD.md`).
+
+## 10. Verificación
+
+| Prueba | Resultado | Artefacto |
 |---|---|---|
-| **PROCESO** | memoriaKb, prioridad, cuotaMs, tiempoTotalMs, cpuMs, turnos, estadoFinal, **usuario**, **nombre**, **comando** | variable (≈ 90–130 bytes) |
-| **TURNO** | numTurno, duracionMs, restanteMs, estadoPosterior | 43 bytes |
-| **EVENTO** | tipoEvento, **mensaje** | variable (≈ 70–110 bytes) |
+| E2E del motor (5 × 16 MB, 30 comprobaciones) | PASS | `resultados/e2e_aquadata.txt` |
+| E2E de la API web (30 comprobaciones) | PASS | `resultados/e2e_web.txt` |
+| E2E dentro del contenedor Linux | PASS | `resultados/contenedor/e2e_aquadata_contenedor.txt` |
+| Benchmark 1..16 hilos con equivalencia SHA-256 | índice idéntico en todas las configuraciones | `resultados/benchmark.csv` |
+| Demo completa (8 × 64 MB) | completada | `resultados/demo_salida.txt` |
 
-- **Longitud de registro variable:** tres tipos de registro con estructuras
-  distintas conviven en el mismo archivo.
-- **Longitud de campo variable:** los campos en negrita son cadenas
-  codificadas como 2 bytes de longitud + bytes UTF-8.
+## 11. Limitaciones
 
-### 3.3 Repositorio de metadata (`metadata.cat`)
-
-Archivo binario que describe el sistema: el **esquema** (cada campo de cada
-tipo de registro con su tipo de dato y descripción), la **lista de archivos**
-F1…Fn con sus estadísticas, y los **índices** existentes. Todas las operaciones
-lo consultan para saber qué archivos forman el LSDFMS. Se ve con el comando `meta --esquema`.
-
-### 3.4 Índices
-
-Un índice **no copia datos**: cada entrada mide 16 bytes y contiene
-
-```text
-[ clave : 8 bytes ][ ubicación : 8 bytes ]     ubicación = nº de archivo (2 bytes) + offset (6 bytes)
-```
-
-Las entradas están **ordenadas por clave**. Como todas miden lo mismo, la
-entrada *i* está en la posición `32 + 16·i`, así que se puede hacer **búsqueda
-binaria directamente sobre el disco** con `seek()`: O(log n) lecturas sin
-cargar el índice en memoria. Con 21 millones de registros se llega a cualquier
-registro con 22–23 lecturas (log₂ n = 24.3); con 153 millones, con 25.
-
-- **Índice por `id`** (primario, clave única): devuelve un registro.
-- **Índice por `pid`** (secundario, clave repetida): devuelve el historial completo de un proceso.
-
-Cada índice está dividido en particiones por rango de clave (una por hilo
-constructor); la consulta elige la partición y hace la búsqueda binaria dentro.
-
-## 4. INDEX(): indexación paralela
-
-Con datos a gran escala los pares (clave, ubicación) no caben en memoria, por
-lo que INDEX es un **ordenamiento externo** en dos fases, ambas paralelas:
-
-```text
- F001.dat ─▶ hilo 1 ─▶ runs ordenados ┐                  ┌▶ hilo 1 ─▶ partición 1 (claves más bajas)
- F002.dat ─▶ hilo 2 ─▶ runs ordenados ┼─ cortes de clave ┼▶ hilo 2 ─▶ partición 2
-   …                                  │                  │    …
- F008.dat ─▶ hilo 8 ─▶ runs ordenados ┘                  └▶ hilo 8 ─▶ partición 8 (claves más altas)
-        FASE 1: recorrer y ordenar                  FASE 2: fusionar por rangos
-```
-
-**Fase 1 — una tarea por archivo.** El hilo recorre su archivo; por cada
-registro activo guarda (id, ubicación) y (pid, ubicación). Cada 524 288
-entradas las ordena con un *merge sort* propio y las vuelca a disco como un
-*run* ordenado. Los registros marcados como eliminados se saltan.
-
-**Fase 2 — una tarea por partición.** Se toma una muestra de claves de los
-runs y se calculan P−1 claves de corte. Como los runs están ordenados y tienen
-entradas de tamaño fijo, una búsqueda binaria con `seek()` indica dónde empieza
-cada rango dentro de cada run. Cada hilo fusiona un rango con una **mezcla de k
-vías** (montículo mínimo propio) y escribe su partición del índice. Los rangos
-son disjuntos: ningún hilo necesita coordinarse con otro.
-
-## 5. PACK(): compactación paralela
-
-1. **Eliminación lógica** (antes de PACK): solo cambia el byte `marca` del
-   registro de 0 a 1 mediante acceso directo. El registro sigue en disco. Puede
-   ser puntual (por `id` o `pid`, usando el índice) o masiva y paralela
-   (`purgar --estado CANCEL`: elimina los procesos cancelados con todos sus turnos y eventos).
-2. **PACK** — una tarea por archivo: el hilo copia a un archivo nuevo solo los
-   registros activos (**eliminación física**), escribe la nueva cabecera con
-   `generación + 1` y reemplaza el original.
-3. **Reindexación:** los registros cambiaron de offset, así que los índices
-   anteriores se borran y se ejecuta INDEX() en paralelo.
-
-**Consistencia de los índices.** Cada índice guarda la generación de los datos
-con la que fue construido. Si no coincide con la actual, la consulta se
-rechaza con "índice obsoleto" en lugar de devolver un registro equivocado. El
-comando `verificar` recorre los datos en paralelo y comprueba que el índice
-tenga exactamente una entrada por registro activo y que una muestra de
-referencias apunte al archivo y offset correctos.
-
-## 6. Paralelismo
-
-**Explícito**: nosotros creamos y coordinamos los hilos; no se usa
-`ExecutorService`, `parallelStream` ni ninguna librería.
-
-| Elemento | Dónde | Qué hace |
-|---|---|---|
-| Cola sincronizada | `ColaSincronizada.java` | Lista enlazada FIFO protegida con `synchronized`; `wait()` si está vacía, `notifyAll()` al insertar |
-| Hilos trabajadores | `PoolHilos.java` | Crea N objetos `Thread`; cada uno toma tareas de la cola hasta que se cierra; `join()` para esperar |
-| Secciones críticas | `Indexador`, `Compactador`, `Eliminador` | Solo al sumar resultados compartidos (`synchronized`) |
-| Sin bloqueo en los datos | diseño | Cada hilo es dueño de su archivo o de su rango de claves: no hay dos hilos escribiendo lo mismo |
-
-Operaciones que corren en paralelo: generación, INDEX fase 1, INDEX fase 2,
-purga (dos pasadas), PACK y verificación. La evidencia es visible en la
-salida: cada línea lleva el nombre del hilo que hizo el trabajo.
-
-```text
-  [index-3] INDEX fase 1  F003.dat: 2,385,408 registros activos -> 5 runs
-  [fusion-5] INDEX fase 2  indice por id  particion 5/8: fusion de 40 runs -> 2,391,459 entradas
-  [pack-2] PACK F002.dat: 2,664,963 -> 2,391,168 registros, 128.1 MB -> 114.4 MB
-```
-
-### 6.1 Servidor de consultas concurrentes (cola sincronizada)
-
-El esquema que mostró el profesor en clase está implementado en
-`ServidorConsultas.java`:
-
-```text
-  cliente 1 ─┐                           ┌─ hilo servidor 1 ─┐
-  cliente 2 ─┤── ColaSincronizada ◀──────┤─ hilo servidor 2 ─┤── buscar en índice
-    …        │   (solicitudes)           │        …          │   (acceso directo)
-  cliente N ─┘                           └─ hilo servidor N ─┘
-        ▲                                                        │
-        └──────────── buzón del cliente ◀── Respuesta ───────────┘
-```
-
-- Varios clientes envían solicitudes por `id` o por `pid` a la cola propia
-  (`synchronized`, `wait`, `notifyAll`); los servidores las toman en orden de
-  llegada y cada uno tiene su propio `Indice` (lecturas concurrentes sin
-  bloqueo entre hilos).
-- Cada cliente tiene su **buzón**: las respuestas pueden llegar en un orden
-  distinto al de envío, tal como explicó el profesor.
-- La corrida de demostración usa 8 clientes × 120 consultas (960 en total),
-  con ids/pids existentes y claves que no existen. Cada respuesta se verifica
-  de forma **independiente del índice**: se lee el registro apuntado
-  directamente del archivo y se comprueba que su clave coincida y que siga
-  activo.
-
-## 7. Resultados
-
-Equipo de prueba: Intel Core i5-10300H (4 núcleos físicos, 8 lógicos), 16 GB
-de RAM, SSD NVMe, Windows 11, JDK 23.
-
-**Corrida funcional** (`resultados/demo_salida.txt`) — 8 archivos, 1 024.8 MB, 21 327 304 registros, 8 hilos:
-
-| Operación | Resultado | Tiempo |
-|---|---|---|
-| Generar | 21.3 millones de registros | 1.4 s |
-| INDEX() | 2 índices de 21.3 millones de entradas | 3.6 s |
-| Buscar por id | 22 lecturas del índice | ≈ 1 ms |
-| Purgar CANCEL | 78 859 procesos, 2 215 592 registros marcados | 1.4 s |
-| PACK() | 111.3 MB recuperados (1 024.8 → 913.5 MB) | 2.9 s |
-| Reindexar | 19.1 millones de entradas | 4.1 s |
-| Verificar | 19 102 referencias, 0 errores | 3.4 s |
-
-**Speedup** (`resultados/benchmark.csv`, mejor de 3 corridas):
-
-| Hilos | INDEX | Speedup | Eficiencia | PACK | Speedup | Eficiencia |
-|---|---|---|---|---|---|---|
-| 1 | 6 358 ms | 1.00 | 100 % | 2 285 ms | 1.00 | 100 % |
-| 2 | 4 606 ms | 1.38 | 69 % | 1 751 ms | 1.30 | 65 % |
-| 4 | 3 133 ms | **2.03** | 51 % | 1 685 ms | **1.36** | 34 % |
-| 8 | 3 955 ms | 1.61 | 20 % | 2 446 ms | 0.93 | 12 % |
-
-**Prueba de escala:** 8 archivos de 1 GB (8 192.7 MB, 170 490 001 registros):
-INDEX 57.6 s, purga 34.7 s, PACK 53.3 s (888 MB recuperados), reindexación
-44.5 s, verificación correcta, búsqueda por id con 25 lecturas.
-
-**Prueba E2E del servidor de consultas** (`resultados/servidor_e2e.txt`):
-escenario de 5 archivos × 16 MB (1 676 269 registros), después de PACK, con
-8 clientes × 120 consultas concurrentes (960 en total) y 16 hilos servidores:
-
-| Comprobación | Resultado |
-|---|---|
-| Solicitudes enviadas / respuestas recibidas | 960 / 960 |
-| Errores de verificación (registro leído del disco) | **0** |
-| Respuestas fuera del orden de envío | 764 |
-| Consultas por id en rango con acierto | 373 de 418 (89.2 %) |
-| Referencias de historiales por pid comprobadas | 30 153 |
-| Latencia del servidor | 360 µs promedio (máx. 9.3 ms) |
-| Tiempo de ida y vuelta | 10.7 ms promedio |
-| Verificación de índices | CORRECTO, 0 errores |
-| Resultado final | **PASS** (código de salida 0) |
-
-La prueba es repetible con `e2e.bat` o `java -cp out lsdfms.Main e2e`.
-
-### Análisis
-
-- **INDEX mejora hasta 2× con 4 hilos**, que es la cantidad de núcleos
-  físicos. La fase 1 (recorrer y ordenar) es la que mejor escala: de 4.3 s a 1.5 s.
-- **Con 8 hilos no mejora más.** Los 8 núcleos lógicos son 4 físicos con
-  *hyper-threading*, y sobre todo todos los hilos comparten **un solo disco**:
-  INDEX escribe unos 600 MB de runs y otros 600 MB de índice, y el disco los
-  atiende a su propio ritmo.
-- **PACK casi no escala** porque es casi solo entrada/salida: copiar bytes de
-  un archivo a otro. El trabajo de CPU es mínimo, y la parte de disco se
-  comporta como la fracción serial de la **ley de Amdahl**.
-- **En disco duro mecánico el paralelismo empeora el tiempo.** Con los mismos
-  datos en un HDD de 5 400 rpm, PACK pasó de 11 s con 1 hilo a 26 s con 8: el
-  cabezal salta entre los archivos de cada hilo. Por eso se recomienda SSD.
-
-Conclusión del avance: el paralelismo rinde en la parte de cómputo
-(recorrer, decodificar, ordenar, fusionar) y está limitado por el dispositivo
-en la parte de E/S. Es justamente la razón por la que los sistemas reales
-reparten los archivos en varios discos o servidores.
-
-## 8. Cumplimiento de las indicaciones
-
-| Indicación | Cómo se cumple |
-|---|---|
-| Caso real, datos con sentido | Contabilidad de procesos; datos generados simulando el planificador |
-| Datos a gran escala, en disco | Probado con 1 GB y 8 GB; tamaño configurable (20 GB: `demo.bat <dir> 10 2048`) |
-| Varios archivos F1…Fn | Un archivo por servidor; cantidad configurable |
-| No usar TXT | Archivos binarios con cabecera |
-| Acceso directo (RAF) | Toda la E/S usa `RandomAccessFile` |
-| Registros y campos de longitud variable | 3 tipos de registro; cadenas con prefijo de longitud |
-| Repositorio de metadata | `metadata.cat`: esquema, archivos, índices |
-| Índice = referencias a posiciones, ordenadas por campo | Entradas (clave, archivo + offset) ordenadas |
-| Acceso en tiempo logarítmico | Búsqueda binaria en disco; se muestra el número de lecturas |
-| PACK elimina físicamente lo marcado | `Compactador.java` |
-| Índices correctos después de PACK | Generación + reindexación + `verificar` |
-| Paralelismo evidenciado en la reindexación | Hilos con nombre en la salida, benchmark con speedup |
-| Cola sincronizada (esquema de clase) | `ServidorConsultas.java`: clientes → cola → servidores → buzones; respuestas fuera de orden verificadas |
-| Desde cero, sin librerías | Cola, pool de hilos, merge sort, montículo y búsqueda binaria propios |
-
-## 9. Estado del avance y lo que falta
-
-**Hecho (avance del 50 %):** formato de datos, metadata, generador del caso
-real, INDEX y PACK paralelos, eliminación lógica, consultas por índice,
-verificación, medición de rendimiento y **servidor de consultas concurrentes
-con la cola sincronizada** (con prueba E2E automatizada y artefacto PASS/FAIL).
-
-**Para la entrega final:**
-
-1. Dividir cada archivo en segmentos para que el paralelismo no dependa de la cantidad de archivos.
-2. PACK que actualice el índice mientras compacta, en lugar de reconstruirlo completo.
-3. Repartir los archivos en varios discos para medir el efecto de la E/S.
-4. Recuperación ante fallos a mitad de un PACK.
-5. Prueba con 20 GB y gráficos de speedup.
-
-## 10. Consultas para el profesor
-
-1. ¿Qué volumen mínimo espera en la entrega final (20 GB)?
-2. ¿Espera una estructura de índice en particular (por ejemplo, árbol B) o basta el índice ordenado con búsqueda binaria?
-3. ¿El servidor de consultas concurrentes con la cola sincronizada (implementado en `ServidorConsultas.java`) coincide con el esquema que mostró en clase?
-4. ¿Es aceptable Java con `Thread` y `synchronized` como paralelismo explícito?
+- Los datos son sintéticos calibrados; un importador de microdatos oficiales tendría que convertirlos al formato de ranuras.
+- El volumen probado es 1 GB; el diseño trabaja por bloques y no carga el repositorio en memoria, pero 20 GB no se ejecutó en esta máquina.
+- El relleno de ranuras duplica el espacio aproximado respecto de un formato empaquetado.
+- La fase 2 de INDEX no puede usar más de cinco hilos (uno por índice) y queda limitada por la escritura en disco.
+- La CLI y el servidor web no deben operar a la vez sobre la misma carpeta: el candado de lectura/escritura vive dentro de la JVM del servidor.
+- Topología de un solo servidor; la distribución en varios nodos no se implementó.
