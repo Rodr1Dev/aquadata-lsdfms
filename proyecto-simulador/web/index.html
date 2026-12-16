@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AquaData LSDFMS · Río Rímac</title>
+  <link rel="icon" href="img/gota.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/estilos.css">
+</head>
+<body>
+  <a class="saltar" href="#vista">Saltar al contenido</a>
+  <div class="marco">
+    <aside class="lateral" aria-label="Navegación principal">
+      <div class="marca">
+        <img src="img/gota.svg" alt="" width="34" height="34">
+        <div>
+          <strong>AquaData</strong>
+          <span>LSDFMS · Río Rímac</span>
+        </div>
+      </div>
+      <button class="menu-movil" type="button" aria-expanded="false" aria-controls="nav">Menú</button>
+      <nav id="nav">
+        <a href="#inicio" data-vista="inicio">Inicio</a>
+        <a href="#mediciones" data-vista="mediciones">Mediciones</a>
+        <a href="#estaciones" data-vista="estaciones">Puntos de muestreo</a>
+        <a href="#archivos" data-vista="archivos">Archivos F1..Fn</a>
+        <a href="#indices" data-vista="indices">Índices</a>
+        <a href="#procesamiento" data-vista="procesamiento">Procesamiento</a>
+        <a href="#monitoreo" data-vista="monitoreo">Monitoreo</a>
+        <a href="#reportes" data-vista="reportes">Reportes e historial</a>
+        <a href="#configuracion" data-vista="configuracion">Configuración</a>
+      </nav>
+      <div class="lateral-pie" id="pie-entorno">Conectando…</div>
+    </aside>
+
+    <div class="principal">
+      <header class="cabecera">
+        <div>
+          <h1 id="titulo">Inicio</h1>
+          <p id="subtitulo" class="tenue"></p>
+        </div>
+        <div id="estado-op" class="estado-op" role="status" aria-live="polite"></div>
+      </header>
+      <svg class="rio" viewBox="0 0 1200 36" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M0 22 C 150 6, 300 34, 450 18 S 750 6, 900 20 S 1100 32, 1200 16 L1200 36 L0 36 Z"></path>
+      </svg>
+      <main id="vista" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <dialog id="confirmar" aria-labelledby="confirmar-titulo">
+    <form method="dialog">
+      <h2 id="confirmar-titulo">Confirmar operación</h2>
+      <p id="confirmar-texto"></p>
+      <div class="acciones">
+        <button value="no" class="boton secundario">Cancelar</button>
+        <button value="si" class="boton peligro" id="confirmar-si">Confirmar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="js/app.js"></script>
+</body>
+</html>

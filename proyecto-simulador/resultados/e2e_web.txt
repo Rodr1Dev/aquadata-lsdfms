@@ -1,0 +1,58 @@
+==============================================================================
+ AquaData LSDFMS - PRUEBA E2E DE LA API WEB
+==============================================================================
+ Fecha     : 2026-12-16 01:11:54
+ Servidor  : http://127.0.0.1:61032 (host PcRodr1, 16 nucleos)
+ Escenario : 4 archivos x 8 MB, 8 hilos
+------------------------------------------------------------------------------
+
+1. INTERFAZ Y ESTADO INICIAL
+  [OK] GET / sirve la interfaz web
+  [OK] repositorio vacio reportado como inexistente
+  [OK] sin archivos todavia
+  [OK] INDEX sin datos -> 409
+
+2. GENERAR DESDE LA API (operacion destructiva)
+  [OK] sin "confirmar": true -> 400
+  [OK] Content-Type distinto de JSON -> 415
+  [OK] Origin ajeno -> 403
+  [OK] generar aceptado (202)
+  [OK] segunda operacion mientras generar corre -> 409
+    operacion GENERAR COMPLETADO en 106 ms
+  [OK] generar COMPLETADO
+  Archivos / registros: 4 / 143,199
+  [OK] catalogo con 4 archivos
+
+3. EXPLORAR ARCHIVOS Y ACCESO DIRECTO
+  [OK] ranuras 11..15 de F001 leidas por tramo
+  [OK] registro #11 por seek: offset = 80 + (11 - 1) x 248 = 2560
+  [OK] posicion invalida -> 400
+  [OK] archivo inexistente -> 404
+  [OK] consulta sin indice -> 409
+
+4. INDEX Y CONSULTAS
+    operacion INDEX COMPLETADO en 343 ms
+  [OK] INDEX COMPLETADO: INDEX: 143,199 registros x 5 columnas en 331 ms (fase 1: 157 ms en 4 tramos; fase 2: 173 ms con un hilo por indice)
+  [OK] 5 columnas vigentes en indice.idx
+  [OK] estacion 110: 12,459 coincidencias, 71 lecturas del indice
+  [OK] ronda de las 06:00: 139 registros en rango
+  [OK] busqueda por id exacta
+
+5. PURGA LOGICA Y PACK
+    operacion PURGAR COMPLETADO en 23 ms
+  [OK] 12,455 marcados; la consulta omite eliminados hasta PACK
+  [OK] estado reporta 12,455 eliminados logicos
+    operacion PACK COMPLETADO en 109 ms
+  [OK] PACK + reindexacion: 130,744 activos, 0 eliminados, indice vigente
+  [OK] tras PACK de la estacion 110 solo quedan sus 4 fichas (una por lote)
+
+6. VERIFICAR, HISTORIAL Y MONITOREO
+    operacion VERIFICAR COMPLETADO en 295 ms
+  [OK] VERIFICAR: VERIFICAR: CORRECTO, 4,260 referencias comprobadas en 292 ms
+  [OK] historial persistente con 5 operaciones
+  [OK] monitoreo con metricas reales de la JVM
+  [OK] ruta inexistente -> 404
+------------------------------------------------------------------------------
+RESULTADO: PASS (0 comprobaciones fallidas)
+  Repetible con ... java -cp out lsdfms.Main e2e-web
+==============================================================================

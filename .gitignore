@@ -13,11 +13,13 @@ proyecto-simulador/datos/
 proyecto-simulador/datos_*/
 proyecto-simulador/tmp_*/
 proyecto-simulador/*.log
+proyecto-simulador/resultados/historial.jsonl
 
 # Worktrees used for parallel development
 /.worktrees/
 
-# OS / editor files
+# OS / editor / local tooling files
+/.claude/
 Thumbs.db
 .DS_Store
 .idea/

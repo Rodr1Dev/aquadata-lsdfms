@@ -83,8 +83,12 @@ final class ServidorWeb {
         return v == null || v.isBlank() ? defecto : v;
     }
 
-    static void iniciar(Path dir, Map<String, String> o) throws Exception {
+    static HttpServer iniciar(Path dir, Map<String, String> o) throws Exception {
         ServidorWeb s = new ServidorWeb(dir, o);
+        if (s.token == null && !esLoopback(s.host)) {
+            throw new IllegalArgumentException("Para escuchar en " + s.host + " defina AQUADATA_TOKEN: las operaciones"
+                    + " (PACK, purga, generar) modifican el repositorio y no pueden quedar abiertas en la red");
+        }
         Files.createDirectories(dir);
         if (!Files.isDirectory(s.web)) throw new IOException("No existe la carpeta de la interfaz: " + s.web);
         if (Files.exists(dir.resolve(Metadata.ARCHIVO)) || Files.exists(Metadata.rutaDatos(dir, 1))) {
@@ -100,8 +104,9 @@ final class ServidorWeb {
         http.createContext("/", s::manejar);
         http.start();
         Consola.log("AquaData LSDFMS escuchando en http://%s:%d  (datos: %s, resultados: %s, interfaz: %s%s)", s.host,
-                s.puerto, dir.toAbsolutePath(), s.resultados.toAbsolutePath(), s.web,
+                http.getAddress().getPort(), dir.toAbsolutePath(), s.resultados.toAbsolutePath(), s.web,
                 s.token != null ? ", operaciones protegidas con AQUADATA_TOKEN" : "");
+        return http;
     }
 
     // ------------------------------------------------------------------ enrutamiento
@@ -607,10 +612,37 @@ final class ServidorWeb {
 
     // ------------------------------------------------------------------ operaciones
 
-    private Map<String, Object> lanzar(HttpExchange ex) throws IOException {
-        if (token != null && !token.equals(ex.getRequestHeaders().getFirst("X-AquaData-Token"))) {
-            throw new ErrorHttp(401, "Operacion protegida: envie la cabecera X-AquaData-Token");
+    private static boolean esLoopback(String host) {
+        return host.equals("127.0.0.1") || host.equals("localhost") || host.equals("::1");
+    }
+
+    /**
+     * Defensa de las operaciones que modifican el repositorio: exige JSON (un
+     * formulario de otro sitio no puede enviarlo sin preflight CORS), rechaza
+     * un Origin distinto del Host y, si hay AQUADATA_TOKEN, lo compara en
+     * tiempo constante.
+     */
+    private void autorizar(HttpExchange ex) {
+        String tipo = ex.getRequestHeaders().getFirst("Content-Type");
+        if (tipo == null || !tipo.toLowerCase().startsWith("application/json")) {
+            throw new ErrorHttp(415, "Las operaciones requieren Content-Type: application/json");
         }
+        String origen = ex.getRequestHeaders().getFirst("Origin");
+        String hostCabecera = ex.getRequestHeaders().getFirst("Host");
+        if (origen != null && (hostCabecera == null || !origen.replaceFirst("^https?://", "").equals(hostCabecera))) {
+            throw new ErrorHttp(403, "Origen no permitido: " + origen);
+        }
+        if (token != null) {
+            String enviado = ex.getRequestHeaders().getFirst("X-AquaData-Token");
+            if (enviado == null || !java.security.MessageDigest.isEqual(token.getBytes(StandardCharsets.UTF_8),
+                    enviado.getBytes(StandardCharsets.UTF_8))) {
+                throw new ErrorHttp(401, "Operacion protegida: envie la cabecera X-AquaData-Token");
+            }
+        }
+    }
+
+    private Map<String, Object> lanzar(HttpExchange ex) throws IOException {
+        autorizar(ex);
         String texto;
         try (InputStream in = ex.getRequestBody()) {
             texto = new String(in.readNBytes(64 * 1024), StandardCharsets.UTF_8);

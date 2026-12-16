@@ -97,6 +97,13 @@ public final class Main {
             case "servidor-web":
                 ServidorWeb.iniciar(dir, o);
                 break;
+            case "e2e-web":
+                if (!PruebaWeb.ejecutar(dir, entero(o, "archivos", 4), entero(o, "mb", 8), hilos,
+                        Paths.get(o.getOrDefault("salida", "resultados/e2e_web.txt")),
+                        Paths.get(o.getOrDefault("web", "web")))) {
+                    System.exit(2);
+                }
+                break;
             case "e2e":
                 if (!PruebaE2E.ejecutar(dir, entero(o, "archivos", 5), entero(o, "mb", 16),
                         entero(o, "clientes", 8), entero(o, "consultas", 120), hilos,
@@ -403,6 +410,7 @@ public final class Main {
             "  servidor  [--clientes 8] [--consultas 120]  servidor de consultas concurrentes",
             "  servidor-web [--puerto 8080] [--host 0.0.0.0]  API HTTP + interfaz web",
             "  e2e       [--archivos 5 --mb 16]          prueba extremo a extremo -> resultados/e2e_aquadata.txt",
+            "  e2e-web   [--archivos 4 --mb 8]           E2E por HTTP contra la API -> resultados/e2e_web.txt",
             "  benchmark [--hilos 1,2,4,8] [--repeticiones 3]  speedup y equivalencia serial/paralelo",
             "  meta      [--esquema]                     muestra el repositorio de metadata",
             "  demo      [--archivos 8 --mb 64]          recorrido completo",
