@@ -1,0 +1,60 @@
+==============================================================================
+ LSDFMS - PRUEBA E2E DEL SERVIDOR DE CONSULTAS CONCURRENTES
+==============================================================================
+ Fecha     : 2026-11-19 15:21:21
+ Escenario : 5 archivos x 16 MB; 8 clientes x 120 consultas; 16 hilos servidores
+ Semilla   : 2026
+ Carpeta   : C:\Users\sebas\Desktop\ciclo 8\programacion concurrente\PROYECTO\proyecto-simulador\datos_e2e
+ Casos     : consulta por id (existente / inexistente), por pid (historial real /
+             inexistente), despues de PACK (los offsets cambiaron), varias pestanas
+             de clientes a la vez sobre una cola sincronizada (respuestas fuera de orden).
+------------------------------------------------------------------------------
+PASO 1. GENERAR DATOS DEL CASO REAL
+  Archivos .................. 5
+  Registros ................. 1,676,269
+  Tamano en disco ........... 80.5 MB
+  Tiempo .................... 681 ms
+  [OK] datos generados en C:\Users\sebas\Desktop\ciclo 8\programacion concurrente\PROYECTO\proyecto-simulador\datos_e2e
+
+PASO 2. INDEX() PARALELO
+  Registros indexados ....... 1,676,269
+  Tiempo total .............. 1,132 ms (fase 1: 785 ms, fase 2: 347 ms)
+  [OK] indices construidos
+
+PASO 3. ELIMINACION LOGICA (purgar procesos CANCEL)
+  Procesos cancelados ....... 6,146
+  Registros marcados ........ 173,318 (8.7 MB)
+  Tiempo .................... 311 ms
+  [OK] quedan marcados, todavia en disco
+
+PASO 4. PACK() PARALELO + REINDEXACION
+  Eliminados fisicamente .... 173,318 registros
+  Espacio recuperado ........ 8.7 MB (80.5 MB -> 71.8 MB)
+  Tiempo de PACK ............ 255 ms
+  Reindexacion .............. 1,502,951 registros en 459 ms
+  [OK] posiciones cambiadas e indices reconstruidos
+
+PASO 5. SERVIDOR DE CONSULTAS CONCURRENTES (despues de PACK)
+Servidor de consultas: 8 clientes x 120 consultas, 16 hilos servidores
+  Solicitudes enviadas .......... 960
+  Respuestas recibidas .......... 960
+  Errores de verificacion ....... 0
+  Respuestas fuera de orden ..... 764 (los clientes no esperan orden)
+  Consultas por id en rango ..... 418 (aciertos 373, 89.2 %)
+  Historiales por pid ........... 302 (30,153 referencias comprobadas)
+  Latencia del servidor ......... promedio 360 us (maximo 9,280 us)
+  Tiempo de ida y vuelta ........ promedio 10,687 us (maximo 59,151 us)
+  Tiempo total (servidor + verificacion) 3,168 ms
+  RESULTADO PARCIAL: CORRECTO
+  Tiempo de la corrida ...... 3,174 ms
+  [OK] respuestas verificadas contra los registros en disco
+
+PASO 6. VERIFICACION DE CONSISTENCIA DATOS <-> INDICES
+  [OK] cada referencia del indice apunta al registro correcto
+
+------------------------------------------------------------------------------
+RESULTADO: PASS
+  Artefacto ....... C:\Users\sebas\Desktop\ciclo 8\programacion concurrente\PROYECTO\proyecto-simulador\resultados\servidor_e2e.txt
+  Repetible con ... java -cp out lsdfms.Main e2e
+  Codigo de salida . 0
+==============================================================================

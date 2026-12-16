@@ -1,0 +1,237 @@
+
+==================== 1. GENERAR DATOS DEL CASO REAL ====================
+GENERAR: 8 archivos de 128.0 MB en 'datos' con 8 hilos (semilla 2026)
+  [gen-3] F003.dat generado: 2,665,309 registros de 55,334 procesos, 128.1 MB, 1,282 ms
+  [gen-2] F002.dat generado: 2,664,963 registros de 55,216 procesos, 128.1 MB, 1,301 ms
+  [gen-1] F001.dat generado: 2,666,757 registros de 54,696 procesos, 128.1 MB, 1,325 ms
+  [gen-5] F005.dat generado: 2,666,316 registros de 54,810 procesos, 128.1 MB, 1,332 ms
+  [gen-7] F007.dat generado: 2,665,806 registros de 54,667 procesos, 128.1 MB, 1,337 ms
+  [gen-4] F004.dat generado: 2,665,029 registros de 55,116 procesos, 128.1 MB, 1,343 ms
+  [gen-6] F006.dat generado: 2,666,406 registros de 54,803 procesos, 128.1 MB, 1,397 ms
+  [gen-8] F008.dat generado: 2,666,718 registros de 54,717 procesos, 128.1 MB, 1,400 ms
+GENERAR terminado: 21,327,304 registros, 1,024.8 MB en 1,436 ms
+
+==================== 2. INDEX() PARALELO ====================
+INDEX() con 8 hilos
+  [index-1] INDEX fase 1  F001.dat: 2,666,757 registros activos -> 6 runs, 1,908 ms
+  [index-5] INDEX fase 1  F005.dat: 2,666,316 registros activos -> 6 runs, 1,910 ms
+  [index-2] INDEX fase 1  F002.dat: 2,664,963 registros activos -> 6 runs, 1,929 ms
+  [index-6] INDEX fase 1  F006.dat: 2,666,406 registros activos -> 6 runs, 1,961 ms
+  [index-7] INDEX fase 1  F007.dat: 2,665,806 registros activos -> 6 runs, 2,009 ms
+  [index-4] INDEX fase 1  F004.dat: 2,665,029 registros activos -> 6 runs, 2,020 ms
+  [index-8] INDEX fase 1  F008.dat: 2,666,718 registros activos -> 6 runs, 2,021 ms
+  [index-3] INDEX fase 1  F003.dat: 2,665,309 registros activos -> 6 runs, 2,046 ms
+  [fusion-1] INDEX fase 2  indice por id  particion 1/8: fusion de 48 runs -> 2,666,757 entradas, 353 ms
+  [fusion-8] INDEX fase 2  indice por id  particion 8/8: fusion de 48 runs -> 2,666,718 entradas, 353 ms
+  [fusion-4] INDEX fase 2  indice por id  particion 4/8: fusion de 48 runs -> 2,665,029 entradas, 355 ms
+  [fusion-5] INDEX fase 2  indice por id  particion 5/8: fusion de 48 runs -> 2,666,316 entradas, 362 ms
+  [fusion-2] INDEX fase 2  indice por id  particion 2/8: fusion de 48 runs -> 2,664,963 entradas, 383 ms
+  [fusion-7] INDEX fase 2  indice por id  particion 7/8: fusion de 48 runs -> 2,665,806 entradas, 386 ms
+  [fusion-3] INDEX fase 2  indice por id  particion 3/8: fusion de 48 runs -> 2,665,309 entradas, 394 ms
+  [fusion-6] INDEX fase 2  indice por id  particion 6/8: fusion de 48 runs -> 2,666,406 entradas, 406 ms
+  [fusion-8] INDEX fase 2  indice por pid particion 2/8: fusion de 48 runs -> 2,664,963 entradas, 490 ms
+  [fusion-1] INDEX fase 2  indice por pid particion 1/8: fusion de 48 runs -> 2,666,757 entradas, 497 ms
+  [fusion-3] INDEX fase 2  indice por pid particion 7/8: fusion de 48 runs -> 2,665,806 entradas, 467 ms
+  [fusion-7] INDEX fase 2  indice por pid particion 6/8: fusion de 48 runs -> 2,666,406 entradas, 480 ms
+  [fusion-5] INDEX fase 2  indice por pid particion 4/8: fusion de 48 runs -> 2,665,029 entradas, 513 ms
+  [fusion-4] INDEX fase 2  indice por pid particion 3/8: fusion de 48 runs -> 2,665,309 entradas, 523 ms
+  [fusion-2] INDEX fase 2  indice por pid particion 5/8: fusion de 48 runs -> 2,666,316 entradas, 532 ms
+  [fusion-6] INDEX fase 2  indice por pid particion 8/8: fusion de 48 runs -> 2,666,718 entradas, 514 ms
+INDEX terminado: 21,327,304 registros indexados en 3,634 ms (fase 1: 2,049 ms, fase 2: 1,584 ms)
+
+==================== 3. REPOSITORIO DE METADATA ====================
+=== REPOSITORIO DE METADATA (datos\metadata.cat) ===
+Actualizado : 2026-11-12 21:07:00   Ultima operacion: INDEX (8 hilos)
+
+Esquema de registros:
+  REGISTRO CAMPO            TIPO             DESCRIPCION
+  (comun)  longitud         int32            Longitud total del registro en bytes (delimita el registro)
+  (comun)  tipo             byte             1=PROCESO 2=TURNO 3=EVENTO
+  (comun)  marca            byte             0=activo 1=eliminado logicamente (lo retira PACK)
+  (comun)  id               int64            Clave unica del registro (indice primario)
+  (comun)  pid              int64            Proceso al que pertenece (indice secundario)
+  (comun)  timestamp        int64            Instante del hecho en ms
+  PROCESO  memoriaKb        int32            Memoria asignada al proceso
+  PROCESO  prioridad        byte             Prioridad 1..3
+  PROCESO  cuotaMs          int32            Cuota de CPU por turno
+  PROCESO  tiempoTotalMs    int32            Tiempo de CPU solicitado
+  PROCESO  cpuMs            int32            Tiempo de CPU realmente consumido
+  PROCESO  turnos           int32            Cantidad de turnos recibidos
+  PROCESO  estadoFinal      byte             3=CANCEL 4=FINISH
+  PROCESO  usuario          cadena variable  Cuenta del usuario (2 bytes de longitud + UTF-8)
+  PROCESO  nombre           cadena variable  Programa ejecutado
+  PROCESO  comando          cadena variable  Linea de comando completa
+  TURNO    numTurno         int32            Numero de turno del proceso
+  TURNO    duracionMs       int32            CPU usada en el turno
+  TURNO    restanteMs       int32            CPU que le falta al proceso
+  TURNO    estadoPosterior  byte             Estado tras el turno (READY/WAIT/CANCEL/FINISH)
+  EVENTO   tipoEvento       byte             1=ADMITIDO 2=WAIT 3=REACTIVADO 4=CANCEL 5=FINISH
+  EVENTO   mensaje          cadena variable  Detalle del evento
+
+Archivos de datos (acceso directo, registros de longitud variable):
+  ARCHIVO         TAMANO    REGISTROS  ELIMINADOS  BYTES ELIM.  GEN         ID MIN         ID MAX
+  F001.dat      128.1 MB    2,666,757           0       0.0 MB    0    10000000001    10002666757
+  F002.dat      128.1 MB    2,664,963           0       0.0 MB    0    20000000001    20002664963
+  F003.dat      128.1 MB    2,665,309           0       0.0 MB    0    30000000001    30002665309
+  F004.dat      128.1 MB    2,665,029           0       0.0 MB    0    40000000001    40002665029
+  F005.dat      128.1 MB    2,666,316           0       0.0 MB    0    50000000001    50002666316
+  F006.dat      128.1 MB    2,666,406           0       0.0 MB    0    60000000001    60002666406
+  F007.dat      128.1 MB    2,665,806           0       0.0 MB    0    70000000001    70002665806
+  F008.dat      128.1 MB    2,666,718           0       0.0 MB    0    80000000001    80002666718
+  TOTAL       1,024.8 MB   21,327,304           0
+
+Indices:
+  indice_id_pNN.idx    campo=id   particiones=8 entradas=21,327,304 tamano=325.4 MB generacion=0
+  indice_pid_pNN.idx   campo=pid  particiones=8 entradas=21,327,304 tamano=325.4 MB generacion=0
+
+==================== 4. ACCESO DIRECTO POR INDICE (tiempo logaritmico) ====================
+BUSCAR id=10000000101: busqueda binaria con 22 lecturas sobre 21,327,304 entradas (log2 = 24.3), 1,660 us
+  Referencia del indice -> F001.dat offset 6,905
+  PROCESO id=10000000101 pid=100000008 2026-03-02 08:00:05.694 (111 bytes)
+           usuario=eflores nombre=matlab estado=FINISH prioridad=2 cuota=120ms memoria=256KB
+           total=200ms cpu=200ms turnos=2 comando="matlab -batch simulacion_cauce_rimac_424"
+BUSCAR id=80002666711: busqueda binaria con 23 lecturas sobre 21,327,304 entradas (log2 = 24.3), 1,164 us
+  Referencia del indice -> F008.dat offset 134,335,158
+  TURNO   id=80002666711 pid=800054716 2026-03-04 19:37:26.076 (43 bytes)
+           turno #187 duracion=60ms restante=273ms -> READY
+BUSCAR pid=100000008: 5 registros (historial del proceso), 27 lecturas del indice sobre 21,327,304 entradas, 354 us
+  EVENTO  id=10000000008 pid=100000008 2026-03-02 08:00:00.000 (91 bytes)
+           ADMITIDO: Admitido en memoria: 256 KB, particion 47, usuario eflores
+  TURNO   id=10000000049 pid=100000008 2026-03-02 08:00:01.095 (43 bytes)
+           turno #1 duracion=120ms restante=80ms -> READY
+  TURNO   id=10000000099 pid=100000008 2026-03-02 08:00:05.694 (43 bytes)
+           turno #2 duracion=80ms restante=0ms -> FINISH
+  EVENTO  id=10000000100 pid=100000008 2026-03-02 08:00:05.694 (80 bytes)
+           FINISH: Finalizado con codigo de salida 0 tras 2 turnos
+  PROCESO id=10000000101 pid=100000008 2026-03-02 08:00:05.694 (111 bytes)
+           usuario=eflores nombre=matlab estado=FINISH prioridad=2 cuota=120ms memoria=256KB
+           total=200ms cpu=200ms turnos=2 comando="matlab -batch simulacion_cauce_rimac_424"
+
+==================== 5. ELIMINACION LOGICA: purgar procesos CANCEL ====================
+PURGAR (eliminacion logica masiva) procesos en estado CANCEL con 8 hilos
+  [purga-1] PURGA pasada 1  F001.dat: 9,837 procesos a eliminar
+  [purga-7] PURGA pasada 1  F008.dat: 9,656 procesos a eliminar
+  [purga-4] PURGA pasada 1  F003.dat: 10,078 procesos a eliminar
+  [purga-6] PURGA pasada 1  F007.dat: 9,802 procesos a eliminar
+  [purga-5] PURGA pasada 1  F004.dat: 9,864 procesos a eliminar
+  [purga-8] PURGA pasada 1  F006.dat: 9,864 procesos a eliminar
+  [purga-3] PURGA pasada 1  F005.dat: 9,851 procesos a eliminar
+  [purga-2] PURGA pasada 1  F002.dat: 9,907 procesos a eliminar
+  [purga-4] PURGA pasada 2  F002.dat: 273,795 registros marcados (13.8 MB)
+  [purga-1] PURGA pasada 2  F001.dat: 281,562 registros marcados (14.1 MB)
+  [purga-8] PURGA pasada 2  F008.dat: 276,338 registros marcados (13.9 MB)
+  [purga-5] PURGA pasada 2  F003.dat: 279,901 registros marcados (14.1 MB)
+  [purga-6] PURGA pasada 2  F005.dat: 274,857 registros marcados (13.8 MB)
+  [purga-7] PURGA pasada 2  F007.dat: 278,984 registros marcados (14.0 MB)
+  [purga-2] PURGA pasada 2  F006.dat: 273,101 registros marcados (13.7 MB)
+  [purga-3] PURGA pasada 2  F004.dat: 277,054 registros marcados (13.9 MB)
+PURGAR terminado: 78,859 procesos, 2,215,592 registros marcados (111.3 MB) en 1,387 ms
+
+El proceso cancelado sigue fisicamente en disco, solo esta marcado:
+BUSCAR pid=100000031: 4 registros (historial del proceso), 26 lecturas del indice sobre 21,327,304 entradas, 243 us
+  EVENTO  id=10000000031 pid=100000031 2026-03-02 08:00:00.000 (92 bytes) [ELIMINADO LOGICAMENTE]
+           ADMITIDO: Admitido en memoria: 8192 KB, particion 55, usuario hgarcia
+  TURNO   id=10000000077 pid=100000031 2026-03-02 08:00:03.781 (43 bytes) [ELIMINADO LOGICAMENTE]
+           turno #1 duracion=120ms restante=80ms -> CANCEL
+  EVENTO  id=10000000078 pid=100000031 2026-03-02 08:00:03.781 (97 bytes) [ELIMINADO LOGICAMENTE]
+           CANCEL: Cancelado por el sistema: excedio el limite de memoria (8192 KB)
+  PROCESO id=10000000079 pid=100000031 2026-03-02 08:00:03.781 (102 bytes) [ELIMINADO LOGICAMENTE]
+           usuario=hgarcia nombre=Rscript estado=CANCEL prioridad=2 cuota=120ms memoria=8192KB
+           total=200ms cpu=120ms turnos=1 comando="Rscript regresion_ventas_336.R"
+
+==================== 6. BENCHMARK: 1 hilo vs N hilos ====================
+BENCHMARK sobre 1,024.8 MB (21,327,304 registros, 8 archivos). Nucleos logicos: 8. Mejor de 3 corridas.
+  Calentamiento (carga los archivos en la cache del sistema operativo)...
+   1 hilo(s): INDEX   6,358 ms (fase 1: 4,341 ms, fase 2: 2,016 ms)   PACK   2,285 ms
+   2 hilo(s): INDEX   4,606 ms (fase 1: 2,469 ms, fase 2: 2,137 ms)   PACK   1,751 ms
+   4 hilo(s): INDEX   3,133 ms (fase 1: 1,847 ms, fase 2: 1,286 ms)   PACK   1,685 ms
+   8 hilo(s): INDEX   3,955 ms (fase 1: 1,481 ms, fase 2: 2,473 ms)   PACK   2,446 ms
+
+  HILOS  |   INDEX ms  SPEEDUP EFICIENCIA |    PACK ms  SPEEDUP EFICIENCIA
+  1      |      6,358     1.00       100% |      2,285     1.00       100%
+  2      |      4,606     1.38        69% |      1,751     1.30        65%
+  4      |      3,133     2.03        51% |      1,685     1.36        34%
+  8      |      3,955     1.61        20% |      2,446     0.93        12%
+  Resultados guardados en resultados\benchmark.csv
+
+==================== 7. PACK() PARALELO + REINDEXACION PARALELA ====================
+PACK() con 8 hilos
+  [pack-1] PACK F001.dat: 2,666,757 -> 2,385,195 registros, 128.1 MB -> 114.0 MB, 2,115 ms
+  [pack-6] PACK F006.dat: 2,666,406 -> 2,393,305 registros, 128.1 MB -> 114.4 MB, 2,264 ms
+  [pack-4] PACK F005.dat: 2,666,316 -> 2,391,459 registros, 128.1 MB -> 114.3 MB, 2,346 ms
+  [pack-5] PACK F003.dat: 2,665,309 -> 2,385,408 registros, 128.1 MB -> 114.0 MB, 2,621 ms
+  [pack-2] PACK F002.dat: 2,664,963 -> 2,391,168 registros, 128.1 MB -> 114.4 MB, 2,650 ms
+  [pack-3] PACK F004.dat: 2,665,029 -> 2,387,975 registros, 128.1 MB -> 114.2 MB, 2,769 ms
+  [pack-8] PACK F008.dat: 2,666,718 -> 2,390,380 registros, 128.1 MB -> 114.3 MB, 2,906 ms
+  [pack-7] PACK F007.dat: 2,665,806 -> 2,386,822 registros, 128.1 MB -> 114.1 MB, 2,912 ms
+PACK terminado: 2,215,592 registros eliminados fisicamente, 111.3 MB recuperados (1,024.8 MB -> 913.5 MB) en 2,915 ms
+Los registros cambiaron de posicion: se reindexa en paralelo.
+INDEX() con 8 hilos
+  [index-3] INDEX fase 1  F003.dat: 2,385,408 registros activos -> 5 runs, 1,437 ms
+  [index-4] INDEX fase 1  F004.dat: 2,387,975 registros activos -> 5 runs, 1,437 ms
+  [index-7] INDEX fase 1  F007.dat: 2,386,822 registros activos -> 5 runs, 1,487 ms
+  [index-6] INDEX fase 1  F006.dat: 2,393,305 registros activos -> 5 runs, 1,497 ms
+  [index-2] INDEX fase 1  F002.dat: 2,391,168 registros activos -> 5 runs, 1,508 ms
+  [index-8] INDEX fase 1  F008.dat: 2,390,380 registros activos -> 5 runs, 1,511 ms
+  [index-1] INDEX fase 1  F001.dat: 2,385,195 registros activos -> 5 runs, 1,531 ms
+  [index-5] INDEX fase 1  F005.dat: 2,391,459 registros activos -> 5 runs, 1,555 ms
+  [fusion-4] INDEX fase 2  indice por id  particion 4/8: fusion de 40 runs -> 2,387,975 entradas, 495 ms
+  [fusion-6] INDEX fase 2  indice por id  particion 6/8: fusion de 40 runs -> 2,393,305 entradas, 520 ms
+  [fusion-8] INDEX fase 2  indice por id  particion 8/8: fusion de 40 runs -> 2,390,380 entradas, 523 ms
+  [fusion-7] INDEX fase 2  indice por id  particion 7/8: fusion de 40 runs -> 2,386,822 entradas, 530 ms
+  [fusion-1] INDEX fase 2  indice por id  particion 1/8: fusion de 40 runs -> 2,385,195 entradas, 545 ms
+  [fusion-5] INDEX fase 2  indice por id  particion 5/8: fusion de 40 runs -> 2,391,459 entradas, 684 ms
+  [fusion-3] INDEX fase 2  indice por id  particion 3/8: fusion de 40 runs -> 2,385,408 entradas, 713 ms
+  [fusion-2] INDEX fase 2  indice por id  particion 2/8: fusion de 40 runs -> 2,391,168 entradas, 854 ms
+  [fusion-8] INDEX fase 2  indice por pid particion 3/8: fusion de 40 runs -> 2,385,408 entradas, 580 ms
+  [fusion-6] INDEX fase 2  indice por pid particion 2/8: fusion de 40 runs -> 2,391,168 entradas, 589 ms
+  [fusion-4] INDEX fase 2  indice por pid particion 1/8: fusion de 40 runs -> 2,385,195 entradas, 618 ms
+  [fusion-1] INDEX fase 2  indice por pid particion 5/8: fusion de 40 runs -> 2,391,459 entradas, 589 ms
+  [fusion-7] INDEX fase 2  indice por pid particion 4/8: fusion de 40 runs -> 2,387,975 entradas, 784 ms
+  [fusion-5] INDEX fase 2  indice por pid particion 6/8: fusion de 40 runs -> 2,393,305 entradas, 707 ms
+  [fusion-3] INDEX fase 2  indice por pid particion 7/8: fusion de 40 runs -> 2,386,822 entradas, 681 ms
+  [fusion-2] INDEX fase 2  indice por pid particion 8/8: fusion de 40 runs -> 2,390,380 entradas, 559 ms
+INDEX terminado: 19,111,712 registros indexados en 4,069 ms (fase 1: 1,558 ms, fase 2: 2,510 ms)
+
+==================== 8. VERIFICACION DE CONSISTENCIA DATOS <-> INDICES ====================
+  [verif-7] VERIFICAR F007.dat: 2,386,822 activos, 1,193 muestras, 0 errores
+  [verif-8] VERIFICAR F008.dat: 2,390,380 activos, 1,195 muestras, 0 errores
+  [verif-4] VERIFICAR F004.dat: 2,387,975 activos, 1,193 muestras, 0 errores
+  [verif-3] VERIFICAR F003.dat: 2,385,408 activos, 1,192 muestras, 0 errores
+  [verif-2] VERIFICAR F002.dat: 2,391,168 activos, 1,195 muestras, 0 errores
+  [verif-6] VERIFICAR F006.dat: 2,393,305 activos, 1,196 muestras, 0 errores
+  [verif-1] VERIFICAR F001.dat: 2,385,195 activos, 1,192 muestras, 0 errores
+  [verif-5] VERIFICAR F005.dat: 2,391,459 activos, 1,195 muestras, 0 errores
+  Indice por id : 19,111,712 entradas vs 19,111,712 registros activos -> OK
+  Indice por pid: 19,111,712 entradas vs 19,111,712 registros activos -> OK
+VERIFICAR: CORRECTO (19,102 referencias comprobadas, 0 errores, 3,378 ms)
+
+==================== 9. CONSULTAS DESPUES DE COMPACTAR ====================
+BUSCAR id=10000000101: busqueda binaria con 22 lecturas sobre 19,111,712 entradas (log2 = 24.2), 1,013 us
+  Referencia del indice -> F001.dat offset 5,199
+  PROCESO id=10000000101 pid=100000008 2026-03-02 08:00:05.694 (111 bytes)
+           usuario=eflores nombre=matlab estado=FINISH prioridad=2 cuota=120ms memoria=256KB
+           total=200ms cpu=200ms turnos=2 comando="matlab -batch simulacion_cauce_rimac_424"
+
+BUSCAR pid=100000031: 0 registros (historial del proceso), 22 lecturas del indice sobre 19,111,712 entradas, 316 us
+
+=== REPOSITORIO DE METADATA (datos\metadata.cat) ===
+Actualizado : 2026-11-12 21:08:41   Ultima operacion: INDEX (8 hilos)
+
+Archivos de datos (acceso directo, registros de longitud variable):
+  ARCHIVO         TAMANO    REGISTROS  ELIMINADOS  BYTES ELIM.  GEN         ID MIN         ID MAX
+  F001.dat      114.0 MB    2,385,195           0       0.0 MB    1    10000000001    10002666757
+  F002.dat      114.4 MB    2,391,168           0       0.0 MB    1    20000000002    20002664963
+  F003.dat      114.0 MB    2,385,408           0       0.0 MB    1    30000000001    30002665309
+  F004.dat      114.2 MB    2,387,975           0       0.0 MB    1    40000000001    40002665029
+  F005.dat      114.3 MB    2,391,459           0       0.0 MB    1    50000000001    50002666316
+  F006.dat      114.4 MB    2,393,305           0       0.0 MB    1    60000000001    60002666406
+  F007.dat      114.1 MB    2,386,822           0       0.0 MB    1    70000000002    70002665806
+  F008.dat      114.3 MB    2,390,380           0       0.0 MB    1    80000000001    80002666718
+  TOTAL         913.5 MB   19,111,712           0
+
+Indices:
+  indice_id_pNN.idx    campo=id   particiones=8 entradas=19,111,712 tamano=291.6 MB generacion=8
+  indice_pid_pNN.idx   campo=pid  particiones=8 entradas=19,111,712 tamano=291.6 MB generacion=8
+
+DEMO COMPLETADA CORRECTAMENTE

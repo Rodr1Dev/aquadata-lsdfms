@@ -1,0 +1,24 @@
+# Reference course material (not part of the application repository)
+/drive-download-*/
+/indicaciones_profesor_proyecto_actualizado.md
+/TRABAJO DE APLICACI*.md
+/DataIndex.java
+
+# Build output
+proyecto-simulador/out/
+*.class
+
+# Generated repositories and temporary data
+proyecto-simulador/datos/
+proyecto-simulador/datos_*/
+proyecto-simulador/tmp_*/
+proyecto-simulador/*.log
+
+# Worktrees used for parallel development
+/.worktrees/
+
+# OS / editor files
+Thumbs.db
+.DS_Store
+.idea/
+.vscode/
