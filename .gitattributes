@@ -5,3 +5,5 @@ Dockerfile text eol=lf
 .dockerignore text eol=lf
 *.env.ejemplo text eol=lf
 *.bat text eol=crlf
+# Evidencia con SHA-256: se conserva byte a byte
+proyecto-simulador/resultados/cloud/** -text
