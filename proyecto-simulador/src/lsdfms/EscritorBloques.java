@@ -14,8 +14,17 @@ final class EscritorBloques implements Closeable {
 
     /** Crea (o vacia) el archivo y empieza a escribir en offsetInicial. */
     EscritorBloques(Path ruta, long offsetInicial) throws IOException {
+        this(ruta, offsetInicial, true);
+    }
+
+    /**
+     * Con vaciar=false escribe sobre un archivo existente sin truncarlo: lo
+     * usan los hilos de INDEX que escriben cada uno su propia columna del
+     * mismo archivo de indice (regiones disjuntas).
+     */
+    EscritorBloques(Path ruta, long offsetInicial, boolean vaciar) throws IOException {
         raf = new RandomAccessFile(ruta.toFile(), "rw");
-        raf.setLength(0);
+        if (vaciar) raf.setLength(0);
         base = offsetInicial;
     }
 
@@ -30,6 +39,14 @@ final class EscritorBloques implements Closeable {
     void escribir(byte[] origen, int desde, int n) throws IOException {
         int p = reservar(n);
         System.arraycopy(origen, desde, buf, p, n);
+    }
+
+    /** Escribe un registro en una ranura de 'ancho' bytes; el resto se rellena con ceros. */
+    void escribirRanura(byte[] origen, int desde, int n, int ancho) throws IOException {
+        if (n > ancho) throw new IOException("Registro de " + n + " bytes no cabe en una ranura de " + ancho);
+        int p = reservar(ancho);
+        System.arraycopy(origen, desde, buf, p, n);
+        java.util.Arrays.fill(buf, p + n, p + ancho, (byte) 0);
     }
 
     void escribirEntrada(long clave, long valor) throws IOException {

@@ -1,0 +1,120 @@
+==============================================================================
+ AquaData LSDFMS - PRUEBA E2E (calidad del agua del rio Rimac)
+==============================================================================
+ Fecha     : 2026-12-16 01:03:16
+ Entorno   : Windows 11 amd64, Java 17.0.20.1, 16 nucleos logicos
+ Host      : PcRodr1
+ Escenario : 5 archivos x 16 MB; 8 hilos; servidor 8 clientes x 120 consultas
+ Semilla   : 2026
+ Carpeta   : C:\Users\rodri\Downloads\proyecto final\proyecto final\proyecto-simulador\datos_e2e
+------------------------------------------------------------------------------
+
+PASO 1. GENERAR LA BITACORA DEL RIO RIMAC
+  Archivos ................... 5 (ranura W = 248 bytes)
+  Registros .................. 357,151
+  Tamano en disco ............ 84.5 MB (relleno de ranuras: 41.9 MB, 49.6 %)
+  Tiempo ..................... 203 ms
+  [OK] catalogo = recorrido secuencial (357,151 registros)
+  [OK] cada lote trae la ficha de las 12 estaciones (60 fichas)
+  [OK] existe desperdicio por relleno de ranuras (registros de longitud variable)
+
+PASO 2. ACCESO DIRECTO Y ENTRADAS INVALIDAS
+  [OK] seek(cabecera + (i-1) x W) devuelve el registro i en cada lote (primero, medio, ultimo)
+    rechazo esperado: La referencia F001.dat@87 no corresponde al inicio de una ranura
+  [OK] referencia desalineada rechazada
+    rechazo esperado: Posicion 71229 fuera de rango (1..71228)
+  [OK] posicion fuera de rango rechazada
+    rechazo esperado: F001.dat: Archivo truncado: mide 17664524 bytes y la cabecera declara 17664624
+  [OK] archivo truncado detectado al abrirlo
+
+PASO 3. INDEX() SERIAL Y PARALELO
+  Serial (1 hilo) ............ 349 ms
+  Paralelo ................... 100 ms con 8 hilos de datos (5 tramos) + 5 hilos funcionales -> speedup 3.49
+  SHA-256 indice ............. 32b0cce50edaeb2032b5cb65ce6fdc0ddb0c30806f7cf4fc2aaf79622c7f51d6
+  [OK] indice paralelo identico al serial
+  [OK] 5 columnas de 357,151 entradas
+  [OK] conteos por estacion (12), parametro (12), cuenca (3) y rango de 6 h (1,742) = recorrido secuencial
+  [OK] 50 ids conocidos encontrados por busqueda binaria y 2 ids inexistentes no
+
+PASO 4. CATALOGO DE METADATOS TRAS REINICIO
+  [OK] metadata.cat borrado y reconstruido desde las cabeceras (Catalogo reconstruido desde las cabeceras (No existe el repositorio de metadata en 'datos_e2e'. Ejecute 'generar' (o 'recuperar' si ya hay archivos de datos).))
+    rechazo esperado: metadata.cat corrupto (null). Ejecute 'recuperar'.
+  [OK] metadata.cat corrupto detectado
+  [OK] catalogo recuperado y el indice sigue vigente
+
+PASO 5. ELIMINACION LOGICA (baja de RJ-03 y de las mediciones de Plomo)
+  Marcados estacion 103 ...... 28,489
+  Marcados Plomo (Pb) ........ 6,904 (sin contar los ya marcados de RJ-03)
+  [OK] estacion 103: 28,489 marcados = 28,489 esperados
+  [OK] no quedan mediciones de Pb ni de RJ-03 activas (solo sus fichas)
+  [OK] cabeceras y catalogo registran 35,393 eliminados logicos
+  [OK] las consultas por indice omiten los eliminados (columna estacion=103)
+
+PASO 6. PACK() INTERRUMPIDO Y RECUPERACION
+    [jvm hija] PACK() con 8 hilos (con fallo simulado 'pre')
+    [jvm hija] FALLO SIMULADO 'pre': fase A terminada, journal no escrito
+  [OK] corte antes del journal: JVM terminada (codigo 3) con temporales huerfanos
+    recuperar: Temporal huerfano eliminado: F001.dat.tmp (los originales siguen validos)
+    recuperar: Temporal huerfano eliminado: F002.dat.tmp (los originales siguen validos)
+    recuperar: Temporal huerfano eliminado: F003.dat.tmp (los originales siguen validos)
+    recuperar: Temporal huerfano eliminado: F004.dat.tmp (los originales siguen validos)
+    recuperar: Temporal huerfano eliminado: F005.dat.tmp (los originales siguen validos)
+    recuperar: Indice vigente: 357151 entradas por columna
+    recuperar: Catalogo: 5 archivos, 357,151 registros, 35,393 eliminados logicamente
+  [OK] originales intactos: mismos activos y mismos eliminados
+    [jvm hija] PACK() con 8 hilos (con fallo simulado 'mid')
+    [jvm hija] FALLO SIMULADO 'mid': F001.dat reemplazado, resto pendiente
+  [OK] corte tras reemplazar F001: JVM terminada (codigo 3) con journal pendiente
+    rechazo esperado: Hay un PACK interrumpido (pack.journal). Ejecute 'recuperar' primero.
+  [OK] un nuevo PACK se niega mientras haya journal
+    recuperar: PACK confirmado: F001.dat ya estaba reemplazado
+    recuperar: PACK confirmado: F002.dat reemplazado por su version compacta (generacion 1)
+    recuperar: PACK confirmado: F003.dat reemplazado por su version compacta (generacion 1)
+    recuperar: PACK confirmado: F004.dat reemplazado por su version compacta (generacion 1)
+    recuperar: PACK confirmado: F005.dat reemplazado por su version compacta (generacion 1)
+    recuperar: Journal cerrado, indice obsoleto eliminado y metadata actualizada: ejecute INDEX
+    recuperar: No hay indice: ejecute INDEX
+    recuperar: Catalogo: 5 archivos, 321,758 registros, 0 eliminados logicamente
+  Antes / despues ............ 357,151 -> 321,758 registros, 84.5 MB -> 76.1 MB
+  [OK] roll-forward completo: 0 eliminados en disco
+  [OK] ningun registro activo se perdio ni cambio (huella 56bc5d1ba09a3d2a)
+  [OK] espacio recuperado = ranuras eliminadas (8.4 MB)
+  [OK] indice obsoleto retirado y catalogo coherente
+
+PASO 7. REINDEXACION, VERIFICACION Y CONSULTAS
+  Reindexacion ............... 321,758 registros en 54 ms
+  [OK] conteos por estacion (12), parametro (12), cuenca (3) y rango de 6 h (1,570) = recorrido secuencial
+    Catalogo <-> cabeceras: OK
+    Columna id       : 321,758 entradas vs 321,758 activos -> OK; 200 entradas indice->datos, 0 errores
+    Columna estacion : 321,758 entradas vs 321,758 activos -> OK; 200 entradas indice->datos, 0 errores
+    Columna parametro: 321,758 entradas vs 321,758 activos -> OK; 200 entradas indice->datos, 0 errores
+    Columna fecha    : 321,758 entradas vs 321,758 activos -> OK; 200 entradas indice->datos, 0 errores
+    Columna cuenca   : 321,758 entradas vs 321,758 activos -> OK; 200 entradas indice->datos, 0 errores
+  [OK] verificador: 4,205 referencias comprobadas, 0 errores
+  [OK] tras PACK, el indice paralelo sigue identico al serial
+
+PASO 8. SERVIDOR DE CONSULTAS CONCURRENTES (despues de PACK)
+Servidor de consultas: 8 clientes x 120 consultas, 8 hilos servidores
+  Solicitudes enviadas .......... 960
+  Respuestas recibidas .......... 960
+  Errores de verificacion ....... 0
+  Respuestas fuera de orden ..... 742 (los clientes no esperan orden)
+  Consultas por id en rango ..... 438 (aciertos 383, 87.4 %)
+  Consultas por ronda (fecha) ... 265 (18,340 referencias comprobadas)
+  Latencia del servidor ......... promedio 317 us (maximo 2,119 us)
+  Tiempo de ida y vuelta ........ promedio 5,103 us (maximo 8,315 us)
+  Tiempo total (servidor + verificacion) 851 ms
+  RESULTADO PARCIAL: CORRECTO
+  Tiempo de la corrida ....... 853 ms
+  [OK] respuestas verificadas contra los registros en disco
+
+EVIDENCIA
+  SHA-256 indice.idx ......... b0155be53458f8fd021c5ac822550040c434f19edf4d136469b1337191bbc678
+  Huella contenido activo .... 56bc5d1ba09a3d2aa5e25854dfa00d80c0a8b450532faf9b55113fe52d6e67a3
+  Registros activos .......... 321,758
+------------------------------------------------------------------------------
+RESULTADO: PASS (0 comprobaciones fallidas)
+  Artefacto ....... C:\Users\rodri\Downloads\proyecto final\proyecto final\proyecto-simulador\resultados\e2e_aquadata.txt
+  Repetible con ... java -cp out lsdfms.Main e2e
+  Codigo de salida  0
+==============================================================================

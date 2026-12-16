@@ -6,45 +6,41 @@ import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
 /**
- * Vista decodificada de un registro (solo para mostrarlo; INDEX y PACK
- * trabajan directamente sobre los bytes para no crear objetos).
+ * Vista decodificada de un registro (para mostrarlo; INDEX y PACK trabajan
+ * directamente sobre los bytes para no crear objetos).
  *
- * Carga util por tipo (a partir del byte 30):
+ * Carga util por tipo (a partir del byte 38):
  *
- * PROCESO (resumen contable que se escribe cuando el proceso termina)
- *   30 int  memoria en KB      34 byte prioridad (1..3)
- *   35 int  cuota en ms        39 int  tiempo total solicitado (ms)
- *   43 int  CPU consumida (ms) 47 int  cantidad de turnos
- *   51 byte estado final (CANCEL o FINISH)
- *   52 cadena usuario | cadena nombre | cadena comando   (longitud variable)
+ * MEDICION  38 float64 valor   46 byte nivel (0..3)
+ *           47 cadena unidad | cadena metodo | cadena observacion
+ * ESTACION  38 int altitud  42 int latitud*1e6  46 int longitud*1e6
+ *           50 cadena nombre | cadena distrito | cadena descripcion
+ * ALERTA    38 byte nivel (1..3)  39 cadena mensaje | cadena accion
  *
- * TURNO (una porcion de CPU otorgada al proceso)
- *   30 int numero de turno  34 int duracion (ms)  38 int restante (ms)
- *   42 byte estado posterior al turno
- *
- * EVENTO (transicion de estado del proceso)
- *   30 byte tipo de evento  31 cadena mensaje      (longitud variable)
+ * Cadena = 2 bytes con la longitud + bytes UTF-8 (campos de longitud variable).
  */
 final class Registro {
     int longitud;
     byte tipo;
     byte marca;
     long id;
-    long pid;
+    long estacion;
     long ts;
+    int parametro;
+    int cuenca;
 
-    int memoriaKb, cuotaMs, tiempoTotalMs, cpuMs, turnos;
-    byte prioridad, estadoFinal;
-    String usuario, nombre, comando;
+    double valor;
+    int nivel = -1;
+    String unidad, metodo, observacion;
 
-    int numTurno, duracionMs, restanteMs;
-    byte estadoPosterior;
+    int altitud;
+    double latitud, longitud2;
+    String nombre, distrito, descripcion;
 
-    byte tipoEvento;
-    String mensaje;
+    String mensaje, accion;
 
-    private static final DateTimeFormatter FECHA =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS").withZone(ZoneOffset.ofHours(-5));
+    static final DateTimeFormatter FECHA =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneOffset.ofHours(-5));
 
     static Registro decodificar(byte[] b, int p) {
         Registro r = new Registro();
@@ -52,34 +48,39 @@ final class Registro {
         r.tipo = b[p + Formato.OFF_TIPO];
         r.marca = b[p + Formato.OFF_MARCA];
         r.id = Bytes.getLong(b, p + Formato.OFF_ID);
-        r.pid = Bytes.getLong(b, p + Formato.OFF_PID);
+        r.estacion = Bytes.getLong(b, p + Formato.OFF_ESTACION);
         r.ts = Bytes.getLong(b, p + Formato.OFF_TS);
-        int c = p + Formato.OFF_CARGA;
+        r.parametro = Bytes.getInt(b, p + Formato.OFF_PARAMETRO);
+        r.cuenca = Bytes.getInt(b, p + Formato.OFF_CUENCA);
+        int q;
         switch (r.tipo) {
-            case Formato.TIPO_PROCESO:
-                r.memoriaKb = Bytes.getInt(b, c);
-                r.prioridad = b[c + 4];
-                r.cuotaMs = Bytes.getInt(b, c + 5);
-                r.tiempoTotalMs = Bytes.getInt(b, c + 9);
-                r.cpuMs = Bytes.getInt(b, c + 13);
-                r.turnos = Bytes.getInt(b, c + 17);
-                r.estadoFinal = b[c + 21];
-                int q = c + 22;
-                r.usuario = Bytes.getCadena(b, q);
+            case Formato.TIPO_MEDICION:
+                r.valor = Double.longBitsToDouble(Bytes.getLong(b, p + Formato.OFF_M_VALOR));
+                r.nivel = b[p + Formato.OFF_M_NIVEL];
+                q = p + Formato.OFF_M_UNIDAD;
+                r.unidad = Bytes.getCadena(b, q);
                 q += 2 + Bytes.lenCadena(b, q);
+                r.metodo = Bytes.getCadena(b, q);
+                q += 2 + Bytes.lenCadena(b, q);
+                r.observacion = Bytes.getCadena(b, q);
+                break;
+            case Formato.TIPO_ESTACION:
+                r.altitud = Bytes.getInt(b, p + Formato.OFF_E_ALTITUD);
+                r.latitud = Bytes.getInt(b, p + Formato.OFF_E_LATITUD) / 1e6;
+                r.longitud2 = Bytes.getInt(b, p + Formato.OFF_E_LONGITUD) / 1e6;
+                q = p + Formato.OFF_E_NOMBRE;
                 r.nombre = Bytes.getCadena(b, q);
                 q += 2 + Bytes.lenCadena(b, q);
-                r.comando = Bytes.getCadena(b, q);
+                r.distrito = Bytes.getCadena(b, q);
+                q += 2 + Bytes.lenCadena(b, q);
+                r.descripcion = Bytes.getCadena(b, q);
                 break;
-            case Formato.TIPO_TURNO:
-                r.numTurno = Bytes.getInt(b, c);
-                r.duracionMs = Bytes.getInt(b, c + 4);
-                r.restanteMs = Bytes.getInt(b, c + 8);
-                r.estadoPosterior = b[c + 12];
-                break;
-            case Formato.TIPO_EVENTO:
-                r.tipoEvento = b[c];
-                r.mensaje = Bytes.getCadena(b, c + 1);
+            case Formato.TIPO_ALERTA:
+                r.nivel = b[p + Formato.OFF_A_NIVEL];
+                q = p + Formato.OFF_A_MENSAJE;
+                r.mensaje = Bytes.getCadena(b, q);
+                q += 2 + Bytes.lenCadena(b, q);
+                r.accion = Bytes.getCadena(b, q);
                 break;
             default:
                 throw new IllegalStateException("Tipo de registro desconocido: " + r.tipo);
@@ -87,22 +88,44 @@ final class Registro {
         return r;
     }
 
+    String fecha() {
+        return FECHA.format(Instant.ofEpochMilli(ts));
+    }
+
+    String resumen() {
+        String est = Dominio.nombreEstacion(estacion);
+        switch (tipo) {
+            case Formato.TIPO_MEDICION:
+                return String.format(Locale.US, "%s %s = %s %s [%s]", est, Dominio.nombreParametro(parametro),
+                        formatoValor(valor), unidad, Dominio.nombreNivel(nivel));
+            case Formato.TIPO_ESTACION:
+                return String.format(Locale.US, "Ficha %s (%s, %d msnm)", nombre, distrito, altitud);
+            default:
+                return String.format(Locale.US, "%s %s: %s", Dominio.nombreNivel(nivel), est, mensaje);
+        }
+    }
+
     String describir() {
-        String comun = String.format(Locale.US, "%-7s id=%d pid=%d %s (%d bytes)%s",
-                Formato.TIPOS[tipo], id, pid, FECHA.format(Instant.ofEpochMilli(ts)), longitud,
+        String comun = String.format(Locale.US, "%-8s id=%d %s %s | %s | %s (%d bytes)%s", Formato.TIPOS[tipo], id,
+                Dominio.nombreEstacion(estacion), fecha(), Dominio.nombreCuenca(cuenca),
+                Dominio.nombreParametro(parametro), longitud,
                 marca == Formato.ELIMINADO ? " [ELIMINADO LOGICAMENTE]" : "");
         switch (tipo) {
-            case Formato.TIPO_PROCESO:
+            case Formato.TIPO_MEDICION:
                 return comun + String.format(Locale.US,
-                        "%n           usuario=%s nombre=%s estado=%s prioridad=%d cuota=%dms memoria=%dKB"
-                        + "%n           total=%dms cpu=%dms turnos=%d comando=\"%s\"",
-                        usuario, nombre, Formato.nombreEstado(estadoFinal), prioridad, cuotaMs, memoriaKb,
-                        tiempoTotalMs, cpuMs, turnos, comando);
-            case Formato.TIPO_TURNO:
-                return comun + String.format(Locale.US, "%n           turno #%d duracion=%dms restante=%dms -> %s",
-                        numTurno, duracionMs, restanteMs, Formato.nombreEstado(estadoPosterior));
+                        "%n           valor=%s %s nivel=%s metodo=\"%s\"%n           obs=\"%s\"",
+                        formatoValor(valor), unidad, Dominio.nombreNivel(nivel), metodo, observacion);
+            case Formato.TIPO_ESTACION:
+                return comun + String.format(Locale.US, "%n           %s, %s, %d msnm (%.4f, %.4f): %s",
+                        nombre, distrito, altitud, latitud, longitud2, descripcion);
             default:
-                return comun + String.format(Locale.US, "%n           %s: %s", Formato.EVENTOS[tipoEvento], mensaje);
+                return comun + String.format(Locale.US, "%n           %s: %s | accion: %s", Dominio.nombreNivel(nivel),
+                        mensaje, accion);
         }
+    }
+
+    static String formatoValor(double v) {
+        if (v != 0 && Math.abs(v) < 0.1) return String.format(Locale.US, "%.4f", v);
+        return String.format(Locale.US, "%.2f", v);
     }
 }

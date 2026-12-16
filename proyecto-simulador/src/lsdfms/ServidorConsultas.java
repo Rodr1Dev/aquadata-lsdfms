@@ -9,8 +9,9 @@ import java.util.Random;
 /**
  * Servidor de consultas concurrentes del LSDFMS (el esquema mostrado en clase).
  *
- * Varios clientes envian solicitudes de busqueda (por id o por pid) a una
- * ColaSincronizada. Cada hilo servidor toma una solicitud, resuelve la
+ * Varios clientes (p. ej. operadores de SEDAPAL y de la autoridad del agua)
+ * envian solicitudes de busqueda (ficha por id, o "que se midio en esta ronda"
+ * por rango de fecha) a una ColaSincronizada. Cada hilo servidor toma una solicitud, resuelve la
  * consulta con acceso directo al indice (busqueda binaria en disco) y deja la
  * respuesta en el buzon del cliente que la pidio. Las respuestas de un mismo
  * cliente pueden llegar en un orden distinto al de envio, tal como explico el
@@ -18,7 +19,7 @@ import java.util.Random;
  *
  * La verificacion de cada respuesta es INDEPENDIENTE del indice: se lee el
  * registro apuntado directamente del archivo de datos y se comprueba que su
- * clave coincida con la consultada y que siga activo.
+ * clave (o su fecha) coincida con lo consultado y que siga activo.
  */
 final class ServidorConsultas {
     private ServidorConsultas() {}
@@ -26,8 +27,9 @@ final class ServidorConsultas {
     // Tipos de solicitud
     private static final byte ID_EN_RANGO = 1; // id dentro del rango de un archivo
     private static final byte ID_FUERA = 2;    // id que no existe (por construccion)
-    private static final byte PID_MUESTRA = 3; // pid tomado de un registro activo real
-    private static final byte PID_FUERA = 4;   // pid que no existe (por construccion)
+    private static final byte FECHA_MUESTRA = 3; // ronda de monitoreo tomada de un registro activo real
+    private static final byte FECHA_FUERA = 4;   // rango anterior al inicio de la bitacora
+    private static final int MAX_POR_RONDA = 1000;
 
     /** Una peticion enviada por un cliente. */
     static final class Solicitud {
@@ -35,17 +37,19 @@ final class ServidorConsultas {
         final int numero;
         final byte tipo;
         final long clave;
+        final long hasta;
         long enviadaNs;
 
-        Solicitud(int cliente, int numero, byte tipo, long clave) {
+        Solicitud(int cliente, int numero, byte tipo, long clave, long hasta) {
             this.cliente = cliente;
             this.numero = numero;
             this.tipo = tipo;
             this.clave = clave;
+            this.hasta = hasta;
         }
 
-        boolean porPid() {
-            return tipo == PID_MUESTRA || tipo == PID_FUERA;
+        boolean porFecha() {
+            return tipo == FECHA_MUESTRA || tipo == FECHA_FUERA;
         }
     }
 
@@ -68,7 +72,7 @@ final class ServidorConsultas {
     static final class Resultado {
         int clientes, hilos, consultasPorCliente;
         long enviadas, recibidas, errores, fueraDeOrden;
-        long idEnRango, idAciertos, pidHistoriales, pidReferencias;
+        long idEnRango, idAciertos, rondas, referenciasRonda;
         long microsServidorSuma, microsServidorMax;
         long idaVueltaSuma, idaVueltaMax;
         long msTotal;
@@ -93,8 +97,8 @@ final class ServidorConsultas {
     /** Contexto obtenido por un barrido secuencial, independiente de los indices. */
     private static final class Contexto {
         Metadata.Catalogo cat;
-        long idMax, pidMax;
-        final ListaLong pids = new ListaLong();
+        long idMax;
+        final ListaLong fechas = new ListaLong();
     }
 
     /** Barrera propia (synchronized / wait / notifyAll) entre clientes y el cierre de la cola. */
@@ -157,13 +161,13 @@ final class ServidorConsultas {
         long atendidas = 0, usSuma = 0, usMax = 0;
         boolean muestra = false;
         try (Indice porId = Indice.abrir(dir, Formato.CAMPO_ID);
-             Indice porPid = Indice.abrir(dir, Formato.CAMPO_PID)) {
+             Indice porFecha = Indice.abrir(dir, Formato.CAMPO_FECHA)) {
             Solicitud s;
             while ((s = entrada.tomar()) != null) {
                 long t = System.nanoTime();
                 ListaLong u;
-                if (s.porPid()) {
-                    u = porPid.buscarTodos(s.clave);
+                if (s.porFecha()) {
+                    u = porFecha.ubicaciones(s.clave, s.hasta, 0, MAX_POR_RONDA);
                 } else {
                     long ubic = porId.buscar(s.clave);
                     u = new ListaLong();
@@ -176,7 +180,7 @@ final class ServidorConsultas {
                 if (!muestra) {
                     muestra = true;
                     Consola.hilo("SRV muestra: cliente %d %s=%d -> %,d referencia(s) en %,d us",
-                            s.cliente + 1, s.porPid() ? "pid" : "id", s.clave, u.n, us);
+                            s.cliente + 1, s.porFecha() ? "fecha" : "id", s.clave, u.n, us);
                 }
                 buzones[s.cliente].poner(new Respuesta(s, u, us));
             }
@@ -197,7 +201,7 @@ final class ServidorConsultas {
             ColaSincronizada<Solicitud> entrada, ColaSincronizada<Respuesta> buzon,
             Resultado res, Throwable[] error, Envios envios) {
         long recibidas = 0, errores = 0, fueraDeOrden = 0;
-        long aciertos = 0, enRango = 0, historiales = 0, referencias = 0;
+        long aciertos = 0, enRango = 0, rondas = 0, referencias = 0;
         long idaSuma = 0, idaMax = 0;
         try {
             // Ventana de solicitudes en vuelo: el cliente mantiene pocas
@@ -245,8 +249,8 @@ final class ServidorConsultas {
                 if (r.solicitud.tipo == ID_EN_RANGO) {
                     enRango++;
                     if (r.ubicaciones.n == 1) aciertos++;
-                } else if (r.solicitud.tipo == PID_MUESTRA) {
-                    historiales++;
+                } else if (r.solicitud.tipo == FECHA_MUESTRA) {
+                    rondas++;
                     referencias += r.ubicaciones.n;
                 }
 
@@ -286,8 +290,8 @@ final class ServidorConsultas {
                 res.fueraDeOrden += fueraDeOrden;
                 res.idEnRango += enRango;
                 res.idAciertos += aciertos;
-                res.pidHistoriales += historiales;
-                res.pidReferencias += referencias;
+                res.rondas += rondas;
+                res.referenciasRonda += referencias;
                 res.idaVueltaSuma += idaSuma;
                 res.idaVueltaMax = Math.max(res.idaVueltaMax, idaMax);
             }
@@ -300,39 +304,40 @@ final class ServidorConsultas {
 
     /**
      * Comprobacion independiente: lee el registro apuntado y verifica su clave
-     * y su marca. No usa el indice, solo archivo + offset.
+     * (o que su fecha caiga en el rango pedido) y su marca. No usa el indice,
+     * solo archivo + offset.
      */
     private static String comprobar(Path dir, Respuesta r) throws IOException {
         Solicitud s = r.solicitud;
         ListaLong u = r.ubicaciones;
-        boolean porPid = s.porPid();
-        if (s.tipo == ID_FUERA || s.tipo == PID_FUERA) {
-            if (u.n != 0) {
-                return "clave ausente " + (porPid ? "pid" : "id") + "=" + s.clave + " devolvio " + u.n + " referencias";
-            }
-            return null;
+        boolean porFecha = s.porFecha();
+        String que = porFecha ? "fecha [" + s.clave + ", " + s.hasta + "]" : "id=" + s.clave;
+        if (s.tipo == ID_FUERA || s.tipo == FECHA_FUERA) {
+            return u.n != 0 ? "consulta sin datos " + que + " devolvio " + u.n + " referencias" : null;
         }
-        if (!porPid && u.n > 1) return "id=" + s.clave + " devolvio " + u.n + " referencias (deberia ser unica)";
-        if (porPid && u.n == 0) return "pid=" + s.clave + " (de un registro activo real) no devolvio referencias";
+        if (!porFecha && u.n > 1) return que + " devolvio " + u.n + " referencias (deberia ser unica)";
+        if (porFecha && u.n == 0) return que + " (ronda de un registro activo real) no devolvio referencias";
+        long anterior = Long.MIN_VALUE;
         for (int i = 0; i < u.n; i++) {
             byte[] reg;
             try {
                 reg = Metadata.leerRegistro(dir, u.datos[i]);
             } catch (IOException e) {
-                return "referencia invalida de " + (porPid ? "pid" : "id") + "=" + s.clave + ": " + e.getMessage();
+                return "referencia invalida de " + que + ": " + e.getMessage();
             }
-            long claveReg = Bytes.getLong(reg, porPid ? Formato.OFF_PID : Formato.OFF_ID);
-            if (claveReg != s.clave) {
-                return (porPid ? "pid" : "id") + "=" + s.clave + " apunta a un registro con clave " + claveReg;
+            if (porFecha) {
+                long ts = Bytes.getLong(reg, Formato.OFF_TS);
+                if (ts < s.clave || ts > s.hasta || ts < anterior) return que + " devolvio un registro con fecha " + ts;
+                anterior = ts;
+            } else if (Bytes.getLong(reg, Formato.OFF_ID) != s.clave) {
+                return que + " apunta a un registro con id " + Bytes.getLong(reg, Formato.OFF_ID);
             }
-            if (reg[Formato.OFF_MARCA] != Formato.ACTIVO) {
-                return (porPid ? "pid" : "id") + "=" + s.clave + " apunta a un registro eliminado";
-            }
+            if (reg[Formato.OFF_MARCA] != Formato.ACTIVO) return que + " apunta a un registro eliminado";
         }
         return null;
     }
 
-    /** Barrido secuencial: limites reales de id/pid y muestra de pids activos. */
+    /** Barrido secuencial: id maximo real y muestra de fechas de registros activos. */
     private static Contexto contexto(Path dir) throws IOException {
         Contexto ctx = new Contexto();
         ctx.cat = Metadata.leer(dir);
@@ -341,29 +346,27 @@ final class ServidorConsultas {
         for (Metadata.InfoArchivo a : ctx.cat.archivos) {
             Path ruta = Metadata.rutaDatos(dir, a.num);
             CabeceraArchivo cab = CabeceraArchivo.leer(ruta);
-            try (LectorSecuencial in = new LectorSecuencial(ruta, "r", cab.finDatos)) {
+            try (LectorSecuencial in = new LectorSecuencial(ruta, "r", cab)) {
                 byte[] b = in.buf;
                 while (in.siguiente()) {
                     if (b[in.pos + Formato.OFF_MARCA] != Formato.ACTIVO) continue;
                     long id = Bytes.getLong(b, in.pos + Formato.OFF_ID);
-                    long pid = Bytes.getLong(b, in.pos + Formato.OFF_PID);
                     if (id > ctx.idMax) ctx.idMax = id;
-                    if (pid > ctx.pidMax) ctx.pidMax = pid;
-                    if (++vistos % paso == 0) ctx.pids.agregar(pid);
+                    if (++vistos % paso == 0) ctx.fechas.agregar(Bytes.getLong(b, in.pos + Formato.OFF_TS));
                 }
             }
         }
         return ctx;
     }
 
-    /** Carga determinista: 60 % ids, 40 % pids; 75 % existentes, 25 % ausentes. */
+    /** Carga determinista: 60 % por id, 40 % por ronda (fecha); 75 % con datos, 25 % sin datos. */
     private static List<Solicitud> carga(int cliente, int consultas, long semilla, Contexto ctx) {
         Random rnd = new Random(semilla * 1_000_003L + cliente * 7_919L + 17);
         List<Solicitud> lista = new ArrayList<>(consultas);
         for (int i = 0; i < consultas; i++) {
             boolean porId = rnd.nextInt(100) < 60;
             byte tipo;
-            long clave;
+            long clave, hasta = 0;
             if (porId) {
                 if (rnd.nextInt(100) < 75) {
                     Metadata.InfoArchivo a = ctx.cat.archivos.get(rnd.nextInt(ctx.cat.archivos.size()));
@@ -375,19 +378,18 @@ final class ServidorConsultas {
                     clave = ctx.idMax + 1 + rnd.nextLong(1_000_000L);
                 } else {
                     tipo = ID_FUERA;
-                    clave = -1 - rnd.nextLong(1_000_000L); // negativa: no existe y cae antes de toda particion
+                    clave = -1 - rnd.nextLong(1_000_000L); // negativa: no existe
                 }
-            } else if (rnd.nextInt(100) < 75 && ctx.pids.n > 0) {
-                clave = ctx.pids.datos[rnd.nextInt(ctx.pids.n)];
-                tipo = PID_MUESTRA;
-            } else if (rnd.nextBoolean()) {
-                tipo = PID_FUERA;
-                clave = ctx.pidMax + 1 + rnd.nextLong(1_000_000L);
+            } else if (rnd.nextInt(100) < 75 && ctx.fechas.n > 0) {
+                clave = ctx.fechas.datos[rnd.nextInt(ctx.fechas.n)];
+                hasta = clave + Generador.INTERVALO_MS - 1; // la ronda completa de 15 minutos
+                tipo = FECHA_MUESTRA;
             } else {
-                tipo = PID_FUERA;
-                clave = -2 - (rnd.nextLong(500_000L) * 2); // negativa par: no existe
+                tipo = FECHA_FUERA;
+                hasta = Generador.INICIO - 1 - rnd.nextLong(1_000_000_000L);
+                clave = hasta - Generador.INTERVALO_MS;
             }
-            lista.add(new Solicitud(cliente, i, tipo, clave));
+            lista.add(new Solicitud(cliente, i, tipo, clave, hasta));
         }
         return lista;
     }
@@ -400,11 +402,12 @@ final class ServidorConsultas {
         sb.append(String.format("  Solicitudes enviadas .......... %,d%n", r.enviadas));
         sb.append(String.format("  Respuestas recibidas .......... %,d%n", r.recibidas));
         sb.append(String.format("  Errores de verificacion ....... %,d%n", r.errores));
-        sb.append(String.format("  Respuestas fuera de orden ..... %,d (los clientes no esperan orden)%n", r.fueraDeOrden));
+        sb.append(String.format("  Respuestas fuera de orden ..... %,d (los clientes no esperan orden)%n",
+                r.fueraDeOrden));
         sb.append(String.format("  Consultas por id en rango ..... %,d (aciertos %,d, %.1f %%)%n",
                 r.idEnRango, r.idAciertos, r.aciertosId() * 100));
-        sb.append(String.format("  Historiales por pid ........... %,d (%,d referencias comprobadas)%n",
-                r.pidHistoriales, r.pidReferencias));
+        sb.append(String.format("  Consultas por ronda (fecha) ... %,d (%,d referencias comprobadas)%n",
+                r.rondas, r.referenciasRonda));
         sb.append(String.format("  Latencia del servidor ......... promedio %,d us (maximo %,d us)%n",
                 r.enviadas == 0 ? 0 : r.microsServidorSuma / Math.max(1, r.enviadas), r.microsServidorMax));
         sb.append(String.format("  Tiempo de ida y vuelta ........ promedio %,d us (maximo %,d us)%n",

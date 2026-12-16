@@ -1,9 +1,12 @@
 package lsdfms;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.Locale;
 
 /**
@@ -12,11 +15,15 @@ import java.util.Locale;
  * Cada configuracion se repite y se toma el mejor tiempo (reduce el ruido
  * del sistema operativo). PACK se ejecuta en modo simulacion para no
  * alterar los datos entre medidas.
+ *
+ * Equivalencia: tras cada configuracion se calcula el SHA-256 de indice.idx;
+ * debe ser identico al de la corrida serial (1 hilo), porque las columnas
+ * estan ordenadas por (clave, ubicacion) y no dependen del reparto de tareas.
  */
 final class Benchmark {
     private Benchmark() {}
 
-    static void ejecutar(Path dir, int[] hilos, int repeticiones, Path csv) throws Exception {
+    static boolean ejecutar(Path dir, int[] hilos, int repeticiones, Path csv) throws Exception {
         Metadata.Catalogo cat = Metadata.leer(dir);
         Consola.log("BENCHMARK sobre %s (%,d registros, %d archivos). Nucleos logicos: %d. Mejor de %d corridas.",
                 Consola.mb(cat.tamanoDatos()), cat.totalRegistros(), cat.archivos.size(),
@@ -27,6 +34,7 @@ final class Benchmark {
 
         long[] tIndex = new long[hilos.length], tF1 = new long[hilos.length], tF2 = new long[hilos.length];
         long[] tPack = new long[hilos.length];
+        String[] hash = new String[hilos.length];
         for (int i = 0; i < hilos.length; i++) {
             tIndex[i] = tF1[i] = tF2[i] = tPack[i] = Long.MAX_VALUE;
             for (int rep = 0; rep < repeticiones; rep++) {
@@ -39,26 +47,47 @@ final class Benchmark {
                 }
                 tPack[i] = Math.min(tPack[i], rp.ms);
             }
-            Consola.log("  %2d hilo(s): INDEX %,7d ms (fase 1: %,d ms, fase 2: %,d ms)   PACK %,7d ms", hilos[i],
-                    tIndex[i], tF1[i], tF2[i], tPack[i]);
+            hash[i] = sha256(Metadata.rutaIndice(dir));
+            Consola.log("  %2d hilo(s): INDEX %,7d ms (fase 1 datos: %,d ms, fase 2 un hilo por indice: %,d ms)"
+                    + "   PACK %,7d ms   sha256 %s",
+                    hilos[i], tIndex[i], tF1[i], tF2[i], tPack[i], hash[i].substring(0, 16));
         }
 
-        Consola.log("%n  %-6s | %10s %8s %10s | %10s %8s %10s", "HILOS", "INDEX ms", "SPEEDUP", "EFICIENCIA",
-                "PACK ms", "SPEEDUP", "EFICIENCIA");
+        boolean equivalentes = true;
+        Consola.log("%n  %-6s | %10s %8s %10s | %10s %8s %10s | %s", "HILOS", "INDEX ms", "SPEEDUP", "EFICIENCIA",
+                "PACK ms", "SPEEDUP", "EFICIENCIA", "INDICE = SERIAL");
         Files.createDirectories(csv.toAbsolutePath().getParent());
         try (PrintWriter w = new PrintWriter(Files.newBufferedWriter(csv, StandardCharsets.UTF_8))) {
             w.println("hilos,index_ms,index_fase1_ms,index_fase2_ms,index_speedup,index_eficiencia,"
-                    + "pack_ms,pack_speedup,pack_eficiencia");
+                    + "pack_ms,pack_speedup,pack_eficiencia,indice_sha256,igual_a_serial");
             for (int i = 0; i < hilos.length; i++) {
                 double si = (double) tIndex[0] / Math.max(1, tIndex[i]);
                 double sp = (double) tPack[0] / Math.max(1, tPack[i]);
                 double rel = (double) hilos[i] / hilos[0];
-                Consola.log("  %-6d | %,10d %8.2f %9.0f%% | %,10d %8.2f %9.0f%%", hilos[i], tIndex[i], si,
-                        100 * si / rel, tPack[i], sp, 100 * sp / rel);
-                w.println(String.format(Locale.US, "%d,%d,%d,%d,%.3f,%.3f,%d,%.3f,%.3f", hilos[i], tIndex[i], tF1[i],
-                        tF2[i], si, si / rel, tPack[i], sp, sp / rel));
+                boolean igual = hash[i].equals(hash[0]);
+                equivalentes &= igual;
+                Consola.log("  %-6d | %,10d %8.2f %9.0f%% | %,10d %8.2f %9.0f%% | %s", hilos[i], tIndex[i], si,
+                        100 * si / rel, tPack[i], sp, 100 * sp / rel, igual ? "SI" : "NO");
+                w.println(String.format(Locale.US, "%d,%d,%d,%d,%.3f,%.3f,%d,%.3f,%.3f,%s,%s", hilos[i], tIndex[i],
+                        tF1[i], tF2[i], si, si / rel, tPack[i], sp, sp / rel, hash[i], igual));
             }
         }
+        Consola.log("  Equivalencia serial/paralelo del indice: %s", equivalentes ? "CORRECTA" : "DIFERENTE");
         Consola.log("  Resultados guardados en %s", csv);
+        return equivalentes;
+    }
+
+    static String sha256(Path ruta) throws IOException {
+        try (InputStream in = Files.newInputStream(ruta)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[1 << 16];
+            int r;
+            while ((r = in.read(buf)) > 0) md.update(buf, 0, r);
+            StringBuilder sb = new StringBuilder();
+            for (byte x : md.digest()) sb.append(String.format("%02x", x));
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IOException("SHA-256 no disponible en la JVM", e);
+        }
     }
 }

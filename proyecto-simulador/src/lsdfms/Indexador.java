@@ -5,100 +5,157 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * INDEX(): construccion paralela de los indices del LSDFMS.
+ * INDEX(): construccion paralela del indice del LSDFMS.
  *
- * Es un ordenamiento externo (los datos no caben en memoria) en dos fases:
+ * Es un ordenamiento externo (los datos no caben en memoria) en dos fases
+ * que combinan los dos tipos de paralelismo pedidos:
  *
- * FASE 1 (paralela, una tarea por archivo Fk):
- *   cada hilo recorre su archivo, y por cada registro ACTIVO guarda el par
- *   (clave, ubicacion) en memoria. Cuando junta CAP_RUN pares los ordena
- *   (merge sort propio) y los vuelca a disco como un "run" ordenado.
+ * FASE 1 - paralelismo a nivel de DATOS:
+ *   los datos se particionan en tramos de ranuras (como las ranuras miden W
+ *   bytes, el tramo [i, j) de Fk empieza en cabecera + i*W y se lee sin tocar
+ *   el resto del archivo). Cada tarea recorre su tramo y, por cada registro
+ *   ACTIVO, extrae las 5 claves y la ubicacion. Ordena cada campo (merge sort
+ *   propio) y vuelca un "run" ordenado por campo. Los 'hilos' trabajadores
+ *   toman tramos de una cola sincronizada hasta agotarlos.
  *
- * FASE 2 (paralela, una tarea por particion de claves):
- *   el espacio de claves de cada indice se divide en P rangos. Como los
- *   runs estan ordenados y sus entradas miden 16 bytes, una busqueda
- *   binaria con seek() dice donde empieza cada rango dentro de cada run.
- *   Cada hilo fusiona un rango (mezcla de k vias con monticulo propio) y
- *   escribe una particion del indice: indice_<campo>_pNN.idx.
+ * FASE 2 - paralelismo FUNCIONAL:
+ *   cada indice es un hilo. Los 5 hilos (indice-id, indice-estacion, ...)
+ *   fusionan los runs de su campo (mezcla de k vias con monticulo propio) y
+ *   escriben su columna en el MISMO archivo indice.idx. Las columnas son
+ *   regiones disjuntas calculadas de antemano (todas tienen N entradas), asi
+ *   que no hace falta sincronizar las escrituras.
  *
- * Se construyen dos indices: por id (primario) y por pid (secundario).
+ * Con hilos=1 todo se ejecuta en un solo hilo: es la referencia serial con la
+ * que se compara el resultado paralelo (el archivo debe ser identico).
  * El indice solo guarda referencias (archivo + offset), nunca copia el dato.
  */
 final class Indexador {
     private Indexador() {}
 
-    static final int CAP_RUN = 1 << 19;        // 524,288 entradas por run (8 MB por arreglo)
-    private static final int MUESTRAS_POR_RUN = 256;
-    private static final int MIN_PARA_PARTICIONAR = 200_000;
+    static final String DIR_RUNS = "tmp_runs";
+    static final int RANURAS_POR_TAREA = 1 << 18;   // 262,144 ranuras (~62 MB de datos) por tarea
 
     static final class Resultado {
         long activos;
-        int runs;
+        int tramos, runs;
         long msFase1, msFase2, msTotal;
+    }
+
+    private static final class Tramo {
+        final int indice, num;
+        final long desde, hasta;
+
+        Tramo(int indice, int num, long desde, long hasta) {
+            this.indice = indice;
+            this.num = num;
+            this.desde = desde;
+            this.hasta = hasta;
+        }
     }
 
     static Resultado construir(Path dir, int hilos, boolean detalle) throws Exception {
         Metadata.Catalogo cat = Metadata.leer(dir);
         long generacion = Metadata.generacionActual(dir, cat);
-        Path tmp = dir.resolve("tmp_runs");
+        Path tmp = dir.resolve(DIR_RUNS);
         borrarDirectorio(tmp);
         Files.createDirectories(tmp);
-
         final int nCampos = Formato.CAMPOS.length;
-        final List<List<Path>> runs = new ArrayList<>();
-        for (int c = 0; c < nCampos; c++) runs.add(new ArrayList<>());
-        final long[] activos = new long[1];
 
-        // ---------- FASE 1: recorrer archivos y generar runs ordenados ----------
+        // ---------- FASE 1: particionar los datos y generar runs ordenados ----------
         long t0 = System.nanoTime();
-        List<PoolHilos.Tarea> fase1 = new ArrayList<>();
+        List<Tramo> tramos = new ArrayList<>();
         for (Metadata.InfoArchivo a : cat.archivos) {
-            final int num = a.num;
+            CabeceraArchivo cab = CabeceraArchivo.leer(Metadata.rutaDatos(dir, a.num));
+            for (long d = 0; d < cab.totalRegistros; d += RANURAS_POR_TAREA) {
+                tramos.add(new Tramo(tramos.size(), a.num, d, Math.min(cab.totalRegistros, d + RANURAS_POR_TAREA)));
+            }
+        }
+        final Path[][] runs = new Path[nCampos][tramos.size()];
+        final long[] activos = new long[1];
+        List<PoolHilos.Tarea> fase1 = new ArrayList<>();
+        for (Tramo t : tramos) {
             fase1.add(() -> {
                 long ti = System.nanoTime();
-                List<List<Path>> propios = new ArrayList<>();
-                for (int c = 0; c < nCampos; c++) propios.add(new ArrayList<>());
-                long n = recorrerArchivo(dir, tmp, num, propios);
-                synchronized (runs) { // seccion critica: resultados compartidos
-                    for (int c = 0; c < nCampos; c++) runs.get(c).addAll(propios.get(c));
+                long n = recorrerTramo(dir, tmp, t, runs);
+                synchronized (activos) { // seccion critica: contador compartido
                     activos[0] += n;
                 }
                 if (detalle) {
-                    Consola.hilo("INDEX fase 1  %s: %,d registros activos -> %d runs, %,d ms",
-                            Metadata.nombreDatos(num), n, propios.get(0).size(), (System.nanoTime() - ti) / 1_000_000);
+                    Consola.hilo("INDEX fase 1  %s ranuras [%,d, %,d): %,d activos -> 5 runs, %,d ms",
+                            Metadata.nombreDatos(t.num), t.desde, t.hasta, n, (System.nanoTime() - ti) / 1_000_000);
                 }
             });
         }
         PoolHilos.ejecutar("index", hilos, fase1);
         long t1 = System.nanoTime();
 
-        // ---------- FASE 2: fusion particionada por rangos de clave ----------
-        List<PoolHilos.Tarea> fase2 = new ArrayList<>();
-        int[] particiones = new int[nCampos];
-        for (int c = 0; c < nCampos; c++) {
-            particiones[c] = planificarFusion(runs.get(c), tmp, c, generacion, hilos, fase2, detalle);
+        // ---------- FASE 2: un hilo por indice, cada uno escribe su columna ----------
+        final long n = activos[0];
+        Path destino = dir.resolve(Metadata.INDICE + ".tmp");
+        try (RandomAccessFile raf = new RandomAccessFile(destino.toFile(), "rw")) {
+            raf.setLength(0);
+            raf.setLength(Formato.TAM_CAB_INDICE + nCampos * n * Formato.TAM_ENTRADA);
         }
-        PoolHilos.ejecutar("fusion", hilos, fase2);
-        // Publicar: reemplazar las particiones anteriores por las nuevas
+        final long[] escritas = new long[nCampos];
+        List<PoolHilos.Tarea> fase2 = new ArrayList<>();
+        List<String> nombres = new ArrayList<>();
+        int runsPorCampo = 0;
         for (int c = 0; c < nCampos; c++) {
-            Metadata.borrarIndices(dir, c);
-            for (int p = 0; p < particiones[c]; p++) {
-                Files.move(rutaParcial(tmp, c, p), Metadata.rutaIndice(dir, c, p), StandardCopyOption.REPLACE_EXISTING);
+            final int campo = c;
+            final List<Path> propios = new ArrayList<>();
+            for (Path p : runs[c]) {
+                if (p != null) propios.add(p);
+            }
+            runsPorCampo = propios.size();
+            final long inicio = Formato.TAM_CAB_INDICE + campo * n * Formato.TAM_ENTRADA;
+            nombres.add("indice-" + Formato.CAMPOS[c]);
+            fase2.add(() -> {
+                long ti = System.nanoTime();
+                escritas[campo] = fusionar(propios, destino, inicio);
+                if (detalle) {
+                    Consola.hilo("INDEX fase 2  columna %-9s: fusion de %d runs -> %,d entradas, %,d ms",
+                            Formato.CAMPOS[campo], propios.size(), escritas[campo],
+                                    (System.nanoTime() - ti) / 1_000_000);
+                }
+            });
+        }
+        if (hilos <= 1) {
+            PoolHilos.ejecutar("fusion", 1, fase2);
+        } else {
+            PoolHilos.ejecutarFuncional(nombres, fase2);
+        }
+        for (int c = 0; c < nCampos; c++) {
+            if (escritas[c] != n) {
+                throw new IOException("La columna " + Formato.CAMPOS[c] + " tiene " + escritas[c]
+                        + " entradas y se esperaban " + n);
             }
         }
+        byte[] cab = new byte[Formato.TAM_CAB_INDICE];
+        Bytes.putInt(cab, 0, Formato.MAGIC_INDICE);
+        Bytes.putInt(cab, 4, Formato.VERSION);
+        Bytes.putInt(cab, 8, nCampos);
+        Bytes.putInt(cab, 12, Formato.ANCHO_RANURA);
+        Bytes.putLong(cab, 16, n);
+        Bytes.putLong(cab, 24, generacion);
+        try (RandomAccessFile raf = new RandomAccessFile(destino.toFile(), "rw")) {
+            raf.seek(0);
+            raf.write(cab);
+            raf.getFD().sync();
+        }
+        Metadata.mover(destino, Metadata.rutaIndice(dir));
         long t2 = System.nanoTime();
 
         borrarDirectorio(tmp);
         Metadata.actualizar(dir, cat.archivos.size(), "INDEX (" + hilos + " hilos)");
 
         Resultado r = new Resultado();
-        r.activos = activos[0];
-        r.runs = runs.get(0).size();
+        r.activos = n;
+        r.tramos = tramos.size();
+        r.runs = runsPorCampo;
         r.msFase1 = (t1 - t0) / 1_000_000;
         r.msFase2 = (t2 - t1) / 1_000_000;
         r.msTotal = (t2 - t0) / 1_000_000;
@@ -109,145 +166,53 @@ final class Indexador {
     // FASE 1
     // =====================================================================
 
-    /** Fase 1 para un archivo. Devuelve la cantidad de registros activos. */
-    private static long recorrerArchivo(Path dir, Path tmp, int num, List<List<Path>> propios) throws IOException {
-        Path ruta = Metadata.rutaDatos(dir, num);
+    /** Fase 1 para un tramo de ranuras. Devuelve la cantidad de registros activos. */
+    private static long recorrerTramo(Path dir, Path tmp, Tramo t, Path[][] runs) throws IOException {
+        Path ruta = Metadata.rutaDatos(dir, t.num);
         CabeceraArchivo cab = CabeceraArchivo.leer(ruta);
-        long[] kId = new long[CAP_RUN], kPid = new long[CAP_RUN];
-        long[] vId = new long[CAP_RUN], vPid = new long[CAP_RUN];
-        long[] tk = new long[CAP_RUN], tv = new long[CAP_RUN];
+        int cap = (int) (t.hasta - t.desde);
+        final int nCampos = Formato.CAMPOS.length;
+        long[][] claves = new long[nCampos][cap];
+        long[] ubic = new long[cap];
         int n = 0;
-        long total = 0;
-        try (LectorSecuencial in = new LectorSecuencial(ruta, "r", cab.finDatos)) {
+        try (LectorSecuencial in = new LectorSecuencial(ruta, "r", cab, t.desde, t.hasta)) {
             byte[] b = in.buf;
             while (in.siguiente()) {
                 if (b[in.pos + Formato.OFF_MARCA] != Formato.ACTIVO) continue; // eliminados no se indexan
-                long ubic = Formato.ubicacion(num, in.offset);
-                kId[n] = Bytes.getLong(b, in.pos + Formato.OFF_ID);
-                vId[n] = ubic;
-                kPid[n] = Bytes.getLong(b, in.pos + Formato.OFF_PID);
-                vPid[n] = ubic;
+                for (int c = 0; c < nCampos; c++) claves[c][n] = Formato.clave(b, in.pos, c);
+                ubic[n] = Formato.ubicacion(t.num, in.offset);
                 n++;
-                if (n == CAP_RUN) {
-                    volcarRun(tmp, num, Formato.CAMPO_ID, kId, vId, n, tk, tv, propios);
-                    volcarRun(tmp, num, Formato.CAMPO_PID, kPid, vPid, n, tk, tv, propios);
-                    total += n;
-                    n = 0;
-                }
             }
         }
-        if (n > 0) {
-            volcarRun(tmp, num, Formato.CAMPO_ID, kId, vId, n, tk, tv, propios);
-            volcarRun(tmp, num, Formato.CAMPO_PID, kPid, vPid, n, tk, tv, propios);
-            total += n;
+        if (n == 0) return 0;
+        long[] v = new long[n], tk = new long[n], tv = new long[n];
+        for (int c = 0; c < nCampos; c++) {
+            System.arraycopy(ubic, 0, v, 0, n);
+            Ordenamiento.ordenar(claves[c], v, n, tk, tv);
+            Path destino = tmp.resolve(String.format("%s_t%05d.run", Formato.CAMPOS[c], t.indice));
+            try (EscritorBloques out = new EscritorBloques(destino, 0)) {
+                for (int i = 0; i < n; i++) out.escribirEntrada(claves[c][i], v[i]);
+            }
+            runs[c][t.indice] = destino; // cada tarea escribe solo su propia casilla
         }
-        return total;
-    }
-
-    private static void volcarRun(Path tmp, int num, int campo, long[] k, long[] v, int n, long[] tk, long[] tv,
-            List<List<Path>> propios) throws IOException {
-        Ordenamiento.ordenar(k, v, n, tk, tv);
-        List<Path> lista = propios.get(campo);
-        Path ruta = tmp.resolve(String.format("%s_F%03d_%05d.run", Formato.CAMPOS[campo], num, lista.size()));
-        try (EscritorBloques out = new EscritorBloques(ruta, 0)) {
-            for (int i = 0; i < n; i++) out.escribirEntrada(k[i], v[i]);
-        }
-        lista.add(ruta);
+        return n;
     }
 
     // =====================================================================
     // FASE 2
     // =====================================================================
 
-    private static Path rutaParcial(Path tmp, int campo, int part) {
-        return tmp.resolve(Formato.CAMPOS[campo] + "_particion_" + part + ".idx");
-    }
-
-    /**
-     * Divide la fusion de un indice en particiones por rango de clave y
-     * agrega una tarea por particion a la lista. Devuelve cuantas particiones.
-     */
-    private static int planificarFusion(List<Path> rutas, Path tmp, int campo, long generacion, int hilos,
-            List<PoolHilos.Tarea> tareas, boolean detalle) throws IOException {
-        final int k = rutas.size();
-        long[] n = new long[k];
-        long total = 0;
-        ListaLong muestra = new ListaLong();
-        byte[] ocho = new byte[8];
-        for (int r = 0; r < k; r++) {
-            try (RandomAccessFile raf = new RandomAccessFile(rutas.get(r).toFile(), "r")) {
-                n[r] = raf.length() / Formato.TAM_ENTRADA;
-                total += n[r];
-                long m = Math.min(n[r], MUESTRAS_POR_RUN);
-                for (long i = 0; i < m; i++) { // claves equiespaciadas del run
-                    raf.seek((i * n[r] / m) * Formato.TAM_ENTRADA);
-                    raf.readFully(ocho);
-                    muestra.agregar(Bytes.getLong(ocho, 0));
-                }
-            }
-        }
-        final int particiones = total < MIN_PARA_PARTICIONAR ? 1 : Math.max(1, hilos);
-
-        // Claves de corte: cuantiles de la muestra
-        muestra.ordenar();
-        long[] cortes = new long[particiones - 1];
-        for (int j = 1; j < particiones; j++) cortes[j - 1] = muestra.datos[(int) ((long) j * muestra.n / particiones)];
-
-        // lim[j][r] = primera entrada del run r que pertenece a la particion j
-        final long[][] lim = new long[particiones + 1][k];
-        for (int r = 0; r < k; r++) {
-            lim[particiones][r] = n[r];
-            if (particiones == 1) continue;
-            try (RandomAccessFile raf = new RandomAccessFile(rutas.get(r).toFile(), "r")) {
-                for (int j = 1; j < particiones; j++) lim[j][r] = cotaInferiorRun(raf, n[r], cortes[j - 1], ocho);
-            }
-        }
-
-        for (int j = 0; j < particiones; j++) {
-            final int part = j;
-            tareas.add(() -> {
-                long ti = System.nanoTime();
-                byte[] cab = new byte[Formato.TAM_CAB_INDICE];
-                Bytes.putInt(cab, 0, Formato.MAGIC_INDICE);
-                Bytes.putInt(cab, 4, Formato.VERSION);
-                Bytes.putInt(cab, 8, campo);
-                Bytes.putInt(cab, 12, particiones);
-                Bytes.putLong(cab, 24, generacion);
-                long e = fusionarParticion(rutas, lim[part], lim[part + 1], rutaParcial(tmp, campo, part), cab);
-                if (detalle) {
-                    Consola.hilo("INDEX fase 2  indice por %-3s particion %d/%d: fusion de %d runs -> %,d entradas,"
-                            + " %,d ms", Formato.CAMPOS[campo], part + 1, particiones, k, e,
-                            (System.nanoTime() - ti) / 1_000_000);
-                }
-            });
-        }
-        return particiones;
-    }
-
-    /** Busqueda binaria dentro de un run: primera entrada con clave >= clave. */
-    private static long cotaInferiorRun(RandomAccessFile raf, long n, long clave, byte[] ocho) throws IOException {
-        long lo = 0, hi = n;
-        while (lo < hi) {
-            long mid = (lo + hi) >>> 1;
-            raf.seek(mid * Formato.TAM_ENTRADA);
-            raf.readFully(ocho);
-            if (Bytes.getLong(ocho, 0) < clave) lo = mid + 1; else hi = mid;
-        }
-        return lo;
-    }
-
-    /** Lector de un tramo [desde, hasta) de un run: entradas de 16 bytes leidas por bloques. */
+    /** Lector secuencial de un run: entradas de 16 bytes leidas por bloques. */
     private static final class LectorRun implements Closeable {
         final RandomAccessFile raf;
         final byte[] buf;
         int pos = 0, fin = 0;
-        long porLeer; // bytes del tramo que aun no se cargaron
+        long porLeer; // bytes que aun no se cargaron
         long clave, valor;
 
-        LectorRun(Path ruta, long desde, long hasta, int tamBuffer) throws IOException {
+        LectorRun(Path ruta, int tamBuffer) throws IOException {
             raf = new RandomAccessFile(ruta.toFile(), "r");
-            raf.seek(desde * Formato.TAM_ENTRADA);
-            porLeer = (hasta - desde) * Formato.TAM_ENTRADA;
+            porLeer = raf.length();
             buf = new byte[tamBuffer];
         }
 
@@ -275,23 +240,21 @@ final class Indexador {
     /**
      * Mezcla de k vias con un monticulo minimo (heap) implementado a mano.
      * hk/hv = clave y ubicacion de la cabeza de cada run, hs = de que run viene.
-     * Fusiona el tramo [desde, hasta) de cada run y escribe una particion del indice.
+     * Escribe la columna a partir de 'inicio' dentro del archivo de indice.
      */
-    private static long fusionarParticion(List<Path> rutas, long[] desde, long[] hasta, Path destino, byte[] cab)
-            throws IOException {
+    private static long fusionar(List<Path> rutas, Path destino, long inicio) throws IOException {
         int k = rutas.size();
-        // buffer por run: hasta 64 KB, sin pasar de ~32 MB en total por tarea
+        // buffer por run: hasta 64 KB, sin pasar de ~32 MB en total por hilo
         int tamBuffer = Math.max(4096, Math.min(1 << 16, (32 << 20) / Math.max(1, k))) & ~(Formato.TAM_ENTRADA - 1);
         LectorRun[] lectores = new LectorRun[k];
         long[] hk = new long[k], hv = new long[k];
         int[] hs = new int[k];
         int tam = 0;
         long entradas = 0;
-        try (EscritorBloques out = new EscritorBloques(destino, Formato.TAM_CAB_INDICE)) {
+        try (EscritorBloques out = new EscritorBloques(destino, inicio, false)) {
             for (int i = 0; i < k; i++) {
-                if (desde[i] >= hasta[i]) continue;
-                lectores[i] = new LectorRun(rutas.get(i), desde[i], hasta[i], tamBuffer);
-                lectores[i].siguiente();
+                lectores[i] = new LectorRun(rutas.get(i), tamBuffer);
+                if (!lectores[i].siguiente()) continue;
                 hk[tam] = lectores[i].clave;
                 hv[tam] = lectores[i].valor;
                 hs[tam] = i;
@@ -313,8 +276,6 @@ final class Indexador {
                 }
                 hundir(hk, hv, hs, tam);
             }
-            Bytes.putLong(cab, 16, entradas);
-            out.escribirEn(0, cab);
         } finally {
             for (LectorRun l : lectores) {
                 if (l != null) l.close();

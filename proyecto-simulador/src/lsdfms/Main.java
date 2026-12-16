@@ -3,15 +3,17 @@ package lsdfms;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Scanner;
 
 /**
- * LSDFMS - Bitacora de contabilidad de procesos de un centro de computo
- * de tiempo compartido. Punto de entrada: linea de comandos o menu.
+ * AquaData LSDFMS - bitacora de monitoreo de calidad del agua del rio Rimac.
+ * Punto de entrada: linea de comandos, menu o servidor web.
  *
  *   java -cp out lsdfms.Main                    (menu interactivo)
  *   java -cp out lsdfms.Main demo               (recorrido completo)
+ *   java -cp out lsdfms.Main servidor-web       (API + interfaz web)
  *   java -cp out lsdfms.Main <comando> [--opcion valor ...]
  */
 public final class Main {
@@ -45,8 +47,14 @@ public final class Main {
         return o.containsKey(clave) ? Integer.parseInt(o.get(clave)) : defecto;
     }
 
+    /** Carpeta de datos: --dir, o la variable AQUADATA_DIR, o ./datos. */
+    static Path directorio(Map<String, String> o) {
+        String env = System.getenv("AQUADATA_DIR");
+        return Paths.get(o.getOrDefault("dir", env != null && !env.isBlank() ? env : "datos"));
+    }
+
     private static void ejecutar(String comando, Map<String, String> o) throws Exception {
-        Path dir = Paths.get(o.getOrDefault("dir", "datos"));
+        Path dir = directorio(o);
         int hilos = comando.equals("benchmark") ? NUCLEOS : entero(o, "hilos", NUCLEOS);
         switch (comando) {
             case "generar":
@@ -57,22 +65,24 @@ public final class Main {
                 index(dir, hilos);
                 break;
             case "pack":
-                pack(dir, hilos);
+                pack(dir, hilos, o.get("fallo"));
+                break;
+            case "recuperar":
+                for (String l : Recuperador.recuperar(dir)) Consola.log("RECUPERAR: %s", l);
                 break;
             case "buscar":
-                if (o.containsKey("id")) buscarId(dir, Long.parseLong(o.get("id")));
-                else if (o.containsKey("pid")) buscarPid(dir, Long.parseLong(o.get("pid")), entero(o, "max", 12));
-                else throw new IllegalArgumentException("Use --id N o --pid N");
+                buscar(dir, o);
+                break;
+            case "leer":
+                leer(dir, entero(o, "archivo", 1), Long.parseLong(o.getOrDefault("pos", "1")));
                 break;
             case "eliminar":
-                int n;
-                if (o.containsKey("id")) n = Eliminador.eliminarPorId(dir, Long.parseLong(o.get("id")));
-                else if (o.containsKey("pid")) n = Eliminador.eliminarPorPid(dir, Long.parseLong(o.get("pid")));
-                else throw new IllegalArgumentException("Use --id N o --pid N");
+                if (!o.containsKey("id")) throw new IllegalArgumentException("Use --id N");
+                int n = Eliminador.eliminarPorId(dir, Long.parseLong(o.get("id")));
                 Consola.log("ELIMINAR: %d registro(s) marcados como eliminados (eliminacion logica)", n);
                 break;
             case "purgar":
-                purgar(dir, hilos, o.get("estado"), o.get("usuario"));
+                purgar(dir, hilos, o);
                 break;
             case "meta":
                 Metadata.imprimir(dir, o.containsKey("esquema"));
@@ -84,20 +94,22 @@ public final class Main {
                 servidor(dir, entero(o, "clientes", 8), entero(o, "consultas", 120), hilos,
                         Long.parseLong(o.getOrDefault("semilla", "2026")));
                 break;
+            case "servidor-web":
+                ServidorWeb.iniciar(dir, o);
+                break;
             case "e2e":
                 if (!PruebaE2E.ejecutar(dir, entero(o, "archivos", 5), entero(o, "mb", 16),
                         entero(o, "clientes", 8), entero(o, "consultas", 120), hilos,
                         Long.parseLong(o.getOrDefault("semilla", "2026")),
-                        Paths.get(o.getOrDefault("salida", "resultados/servidor_e2e.txt")))) {
+                        Paths.get(o.getOrDefault("salida", "resultados/e2e_aquadata.txt")))) {
                     System.exit(2);
                 }
                 break;
             case "benchmark":
-                String[] partes = o.getOrDefault("hilos", listaHilos()).split(",");
-                int[] lista = new int[partes.length];
-                for (int i = 0; i < partes.length; i++) lista[i] = Integer.parseInt(partes[i].trim());
-                Benchmark.ejecutar(dir, lista, entero(o, "repeticiones", 3),
-                        Paths.get(o.getOrDefault("csv", "resultados/benchmark.csv")));
+                if (!Benchmark.ejecutar(dir, parsear(o.getOrDefault("hilos", listaHilos())),
+                        entero(o, "repeticiones", 3), Paths.get(o.getOrDefault("csv", "resultados/benchmark.csv")))) {
+                    System.exit(2);
+                }
                 break;
             case "demo":
                 demo(dir, entero(o, "archivos", 8), entero(o, "mb", 64), hilos);
@@ -108,24 +120,34 @@ public final class Main {
     }
 
     /** 1,2,4,... hasta la cantidad de nucleos. */
-    private static String listaHilos() {
+    static String listaHilos() {
         StringBuilder sb = new StringBuilder("1");
         for (int h = 2; h <= NUCLEOS; h *= 2) sb.append(',').append(h);
         return sb.toString();
     }
 
+    static int[] parsear(String lista) {
+        String[] p = lista.split(",");
+        int[] r = new int[p.length];
+        for (int i = 0; i < p.length; i++) r[i] = Integer.parseInt(p[i].trim());
+        return r;
+    }
+
     // ------------------------------------------------------------------ operaciones
 
     private static void index(Path dir, int hilos) throws Exception {
-        Consola.log("INDEX() con %d hilos", hilos);
+        Consola.log("INDEX() con %d hilos para los tramos de datos y un hilo por indice", hilos);
         Indexador.Resultado r = Indexador.construir(dir, hilos, true);
-        Consola.log("INDEX terminado: %,d registros indexados en %,d ms (fase 1: %,d ms, fase 2: %,d ms)",
-                r.activos, r.msTotal, r.msFase1, r.msFase2);
+        Consola.log("INDEX terminado: %,d registros x 5 columnas en %,d ms (fase 1, %d tramos: %,d ms;"
+                + " fase 2, un hilo por indice: %,d ms)", r.activos, r.msTotal, r.tramos, r.msFase1, r.msFase2);
     }
 
-    private static void pack(Path dir, int hilos) throws Exception {
-        Consola.log("PACK() con %d hilos", hilos);
-        Compactador.Resultado r = Compactador.compactar(dir, hilos, false, true);
+    private static void pack(Path dir, int hilos, String fallo) throws Exception {
+        if (fallo != null && !fallo.equals("pre") && !fallo.equals("mid")) {
+            throw new IllegalArgumentException("--fallo admite pre o mid");
+        }
+        Consola.log("PACK() con %d hilos%s", hilos, fallo != null ? " (con fallo simulado '" + fallo + "')" : "");
+        Compactador.Resultado r = Compactador.compactar(dir, hilos, false, true, fallo);
         Consola.log("PACK terminado: %,d registros eliminados fisicamente, %s recuperados (%s -> %s) en %,d ms",
                 r.registrosAntes - r.registrosDespues, Consola.mb(r.bytesAntes - r.bytesDespues),
                 Consola.mb(r.bytesAntes), Consola.mb(r.bytesDespues), r.ms);
@@ -133,16 +155,24 @@ public final class Main {
         index(dir, hilos);
     }
 
-    private static void purgar(Path dir, int hilos, String estado, String usuario) throws Exception {
-        if ((estado == null) == (usuario == null)) {
-            throw new IllegalArgumentException("Use --estado CANCEL|FINISH o --usuario NOMBRE");
+    private static void purgar(Path dir, int hilos, Map<String, String> o) throws Exception {
+        String criterio = o.get("criterio");
+        String valor = o.get("valor");
+        for (String c : Eliminador.CRITERIOS) {
+            if (criterio == null && o.containsKey(c)) {
+                criterio = c;
+                valor = o.get(c);
+            }
         }
-        Consola.log("PURGAR (eliminacion logica masiva) %s con %d hilos",
-                estado != null ? "procesos en estado " + estado.toUpperCase() : "procesos del usuario " + usuario,
-                hilos);
+        if (criterio == null || valor == null) {
+            throw new IllegalArgumentException("Use --parametro P | --estacion E | --nivel N | --antes YYYY-MM-DD");
+        }
+        int cri = Eliminador.criterio(criterio);
+        long v = cri == 3 ? Dominio.parseFecha(valor, false) : Long.parseLong(valor);
+        Consola.log("PURGAR (eliminacion logica masiva) %s=%s con %d hilos", criterio, valor, hilos);
         long t0 = System.nanoTime();
-        long[] t = Eliminador.purgar(dir, hilos, estado != null ? Formato.codigoEstado(estado) : -1, usuario, true);
-        Consola.log("PURGAR terminado: %,d procesos, %,d registros marcados (%s) en %,d ms", t[0], t[1],
+        long[] t = Eliminador.purgar(dir, hilos, cri, v, true);
+        Consola.log("PURGAR terminado: %,d registros marcados (%s de ranuras por recuperar con PACK) en %,d ms", t[0],
                 Consola.mb(t[2]), (System.nanoTime() - t0) / 1_000_000);
     }
 
@@ -154,39 +184,52 @@ public final class Main {
         if (!r.correcto()) System.exit(2);
     }
 
-    private static void buscarId(Path dir, long id) throws Exception {
-        try (Indice idx = Indice.abrir(dir, Formato.CAMPO_ID)) {
+    private static void buscar(Path dir, Map<String, String> o) throws Exception {
+        if (o.containsKey("id")) {
+            o.put("campo", "id");
+            o.put("clave", o.get("id"));
+        }
+        int campo = Formato.campo(o.getOrDefault("campo", "id"));
+        long desde, hasta;
+        if (campo == Formato.CAMPO_FECHA) {
+            if (!o.containsKey("desde")) throw new IllegalArgumentException("Use --desde FECHA [--hasta FECHA]");
+            desde = Dominio.parseFecha(o.get("desde"), false);
+            hasta = Dominio.parseFecha(o.getOrDefault("hasta", o.get("desde")), true);
+        } else {
+            if (!o.containsKey("clave")) throw new IllegalArgumentException("Use --campo C --clave N (o --id N)");
+            desde = hasta = Long.parseLong(o.get("clave"));
+        }
+        consultar(dir, campo, desde, hasta, entero(o, "max", 8));
+    }
+
+    static void consultar(Path dir, int campo, long desde, long hasta, int max) throws Exception {
+        try (Indice idx = Indice.abrir(dir, campo)) {
             long t0 = System.nanoTime();
-            long ubic = idx.buscar(id);
-            byte[] reg = ubic >= 0 ? Metadata.leerRegistro(dir, ubic) : null;
+            long total = idx.contar(desde, hasta);
+            int sondeosConteo = idx.sondeos;
+            ListaLong u = idx.ubicaciones(desde, hasta, 0, max);
             long us = (System.nanoTime() - t0) / 1000;
-            Consola.log("BUSCAR id=%d: busqueda binaria con %d lecturas sobre %,d entradas (log2 = %.1f), %,d us", id,
-                    idx.sondeos, idx.entradas, Math.log(Math.max(1, idx.entradas)) / Math.log(2), us);
-            if (reg == null) {
-                Consola.log("  No existe un registro activo con ese id.");
-            } else {
-                Consola.log("  Referencia del indice -> %s offset %,d", Metadata.nombreDatos(Formato.archivoDe(ubic)),
-                        Formato.offsetDe(ubic));
-                Consola.log("  %s", Registro.decodificar(reg, 0).describir());
+            String que = campo == Formato.CAMPO_FECHA
+                    ? Registro.FECHA.format(java.time.Instant.ofEpochMilli(desde)) + " .. "
+                    + Registro.FECHA.format(java.time.Instant.ofEpochMilli(hasta))
+                    : String.valueOf(desde);
+            Consola.log("BUSCAR %s=%s: %,d coincidencias en la columna de %,d entradas (log2 = %.1f), %d + %d lecturas"
+                    + " del indice, %,d us", Formato.CAMPOS[campo], que, total, idx.entradas,
+                    Math.log(Math.max(1, idx.entradas)) / Math.log(2), sondeosConteo, idx.sondeos, us);
+            for (int i = 0; i < u.n; i++) {
+                Consola.log("  -> %s offset %,d", Metadata.nombreDatos(Formato.archivoDe(u.datos[i])),
+                        Formato.offsetDe(u.datos[i]));
+                Consola.log("     %s", Registro.decodificar(Metadata.leerRegistro(dir, u.datos[i]), 0).describir());
             }
+            if (total > u.n) Consola.log("  ... (%,d coincidencias mas)", total - u.n);
         }
     }
 
-    private static void buscarPid(Path dir, long pid, int max) throws Exception {
-        try (Indice idx = Indice.abrir(dir, Formato.CAMPO_PID)) {
-            long t0 = System.nanoTime();
-            ListaLong u = idx.buscarTodos(pid);
-            long us = (System.nanoTime() - t0) / 1000;
-            Consola.log("BUSCAR pid=%d: %d registros (historial del proceso), %d lecturas del indice sobre %,d entradas, %,d us",
-                    pid, u.n, idx.sondeos, idx.entradas, us);
-            for (int i = 0; i < u.n; i++) {
-                if (i == max - 2 && u.n > max) {
-                    Consola.log("  ... (%d registros omitidos) ...", u.n - max + 1);
-                    i = u.n - 1; // mostrar siempre el ultimo (resumen PROCESO)
-                }
-                Consola.log("  %s", Registro.decodificar(Metadata.leerRegistro(dir, u.datos[i]), 0).describir());
-            }
-        }
+    private static void leer(Path dir, int archivo, long pos) throws Exception {
+        long u = Metadata.ubicacionPorPosicion(dir, archivo, pos);
+        Consola.log("LEER %s registro #%,d: seek(%d + (%d - 1) x %d) = offset %,d", Metadata.nombreDatos(archivo), pos,
+                Formato.TAM_CABECERA, pos, Formato.ANCHO_RANURA, Formato.offsetDe(u));
+        Consola.log("  %s", Registro.decodificar(Metadata.leerRegistro(dir, u), 0).describir());
     }
 
     // ------------------------------------------------------------------ demo
@@ -195,58 +238,49 @@ public final class Main {
         Consola.log("%n==================== %s ====================", t);
     }
 
-    /** Recorrido completo: generar -> index -> buscar -> purgar -> benchmark -> pack -> verificar -> servidor. */
+    /** Recorrido completo: generar -> index -> consultas -> purgar -> benchmark -> pack -> verificar -> servidor. */
     private static void demo(Path dir, int archivos, int mb, int hilos) throws Exception {
-        titulo("1. GENERAR DATOS DEL CASO REAL");
+        titulo("1. GENERAR LA BITACORA DE MONITOREO DEL RIO RIMAC");
         Generador.generar(dir, archivos, mb * 1024L * 1024L, hilos, 2026);
 
-        titulo("2. INDEX() PARALELO");
+        titulo("2. INDEX() PARALELO (datos particionados + un hilo por indice)");
         index(dir, hilos);
 
         titulo("3. REPOSITORIO DE METADATA");
         Metadata.imprimir(dir, true);
 
-        // Elegir de los datos un proceso finalizado y uno cancelado para las consultas
-        long pidFinish = -1, pidCancel = -1, idMuestra = -1;
         CabeceraArchivo cab = CabeceraArchivo.leer(Metadata.rutaDatos(dir, 1));
-        try (LectorSecuencial in = new LectorSecuencial(Metadata.rutaDatos(dir, 1), "r", cab.finDatos)) {
-            while ((pidFinish < 0 || pidCancel < 0) && in.siguiente()) {
-                if (in.buf[in.pos + Formato.OFF_TIPO] != Formato.TIPO_PROCESO) continue;
-                long pid = Bytes.getLong(in.buf, in.pos + Formato.OFF_PID);
-                if (in.buf[in.pos + Formato.OFF_P_ESTADO] == Formato.FINISH && pidFinish < 0) {
-                    pidFinish = pid;
-                    idMuestra = Bytes.getLong(in.buf, in.pos + Formato.OFF_ID);
-                } else if (in.buf[in.pos + Formato.OFF_P_ESTADO] == Formato.CANCEL && pidCancel < 0) {
-                    pidCancel = pid;
-                }
-            }
-        }
-        long idLejano = CabeceraArchivo.leer(Metadata.rutaDatos(dir, archivos)).idMax - 7;
+        long idMuestra = cab.idMin + cab.totalRegistros / 2;
+        long dia = Generador.INICIO + 86_400_000L;
 
-        titulo("4. ACCESO DIRECTO POR INDICE (tiempo logaritmico)");
-        buscarId(dir, idMuestra);
-        buscarId(dir, idLejano);
-        buscarPid(dir, pidFinish, 8);
+        titulo("4. ACCESO DIRECTO (por posicion y por indice, tiempo logaritmico)");
+        leer(dir, 1, 3);
+        consultar(dir, Formato.CAMPO_ID, idMuestra, idMuestra, 1);
+        consultar(dir, Formato.CAMPO_ESTACION, 110, 110, 3);
+        consultar(dir, Formato.CAMPO_PARAMETRO, 7, 7, 3);
+        consultar(dir, Formato.CAMPO_FECHA, dia, dia + Generador.INTERVALO_MS - 1, 4);
+        consultar(dir, Formato.CAMPO_CUENCA, 3, 3, 2);
 
-        titulo("5. ELIMINACION LOGICA: purgar procesos CANCEL");
-        purgar(dir, hilos, "CANCEL", null);
-        Consola.log("%nEl proceso cancelado sigue fisicamente en disco, solo esta marcado:");
-        buscarPid(dir, pidCancel, 4);
+        titulo("5. ELIMINACION LOGICA: baja de la estacion RJ-03 Tamboraque (sensor descalibrado)");
+        Map<String, String> p = new HashMap<>();
+        p.put("estacion", "103");
+        purgar(dir, hilos, p);
+        Consola.log("%nLos registros siguen fisicamente en disco, solo estan marcados:");
+        leer(dir, 1, 3 + 12);
+        Metadata.imprimir(dir, false);
 
-        titulo("6. BENCHMARK: 1 hilo vs N hilos");
-        Benchmark.ejecutar(dir, parsear(listaHilos()), 3, Paths.get("resultados/benchmark.csv"));
+        titulo("6. BENCHMARK: 1 hilo vs N hilos (y equivalencia del indice)");
+        boolean ok = Benchmark.ejecutar(dir, parsear(listaHilos()), 3, Paths.get("resultados/benchmark.csv"));
 
         titulo("7. PACK() PARALELO + REINDEXACION PARALELA");
-        pack(dir, hilos);
+        pack(dir, hilos, null);
 
-        titulo("8. VERIFICACION DE CONSISTENCIA DATOS <-> INDICES");
-        boolean ok = Verificador.verificar(dir, hilos, 2000);
+        titulo("8. VERIFICACION DE CONSISTENCIA METADATA <-> DATOS <-> INDICE");
+        ok &= Verificador.verificar(dir, hilos, 2000);
 
         titulo("9. CONSULTAS DESPUES DE COMPACTAR");
-        buscarId(dir, idMuestra);
-        Consola.log("");
-        buscarPid(dir, pidCancel, 4);
-        Consola.log("");
+        consultar(dir, Formato.CAMPO_ID, idMuestra, idMuestra, 1);
+        consultar(dir, Formato.CAMPO_ESTACION, 103, 103, 3);
 
         titulo("10. SERVIDOR DE CONSULTAS CONCURRENTES (cola sincronizada)");
         ServidorConsultas.Resultado srv = ServidorConsultas.ejecutar(dir, 6, 40, hilos, 2026);
@@ -259,13 +293,6 @@ public final class Main {
         if (!ok) System.exit(2);
     }
 
-    private static int[] parsear(String lista) {
-        String[] p = lista.split(",");
-        int[] r = new int[p.length];
-        for (int i = 0; i < p.length; i++) r[i] = Integer.parseInt(p[i]);
-        return r;
-    }
-
     // ------------------------------------------------------------------ menu
 
     private static void menu() {
@@ -273,14 +300,15 @@ public final class Main {
         Map<String, String> base = new HashMap<>();
         while (true) {
             System.out.println();
-            System.out.println("===== LSDFMS - Bitacora de procesos Time Sharing =====");
-            System.out.println(" 1. Generar datos            6. Purgar procesos por estado (eliminacion logica)");
-            System.out.println(" 2. INDEX() paralelo         7. PACK() paralelo + reindexacion");
-            System.out.println(" 3. Ver metadata             8. Verificar indices");
-            System.out.println(" 4. Buscar por id            9. Benchmark 1..N hilos");
-            System.out.println(" 5. Buscar por pid          10. Eliminar un proceso por pid");
-            System.out.println("11. Demo completa           12. Servidor de consultas concurrentes");
-            System.out.println("13. Prueba E2E completa      0. Salir");
+            System.out.println("===== AquaData LSDFMS - Calidad del agua del rio Rimac =====");
+            System.out.println(" 1. Generar bitacora           8. Verificar consistencia");
+            System.out.println(" 2. INDEX() paralelo           9. Benchmark 1..N hilos");
+            System.out.println(" 3. Ver metadata              10. Recuperar tras un corte");
+            System.out.println(" 4. Buscar por id             11. Demo completa");
+            System.out.println(" 5. Mediciones de estacion    12. Servidor de consultas concurrentes");
+            System.out.println(" 6. Purgar (baja logica)      13. Prueba E2E completa");
+            System.out.println(" 7. PACK() + reindexacion     14. Leer registro por posicion");
+            System.out.println(" 0. Salir");
             System.out.print("Opcion: ");
             if (!sc.hasNextLine()) return;
             String op = sc.nextLine().trim();
@@ -301,15 +329,17 @@ public final class Main {
                         ejecutar("meta", o);
                         break;
                     case "4":
-                        o.put("id", leer(sc, "id", "10000000001"));
+                        o.put("id", leer(sc, "id", "10000000013"));
                         ejecutar("buscar", o);
                         break;
                     case "5":
-                        o.put("pid", leer(sc, "pid", "100000001"));
+                        o.put("campo", "estacion");
+                        o.put("clave", leer(sc, "Estacion (101..112)", "110"));
                         ejecutar("buscar", o);
                         break;
                     case "6":
-                        o.put("estado", leer(sc, "Estado (CANCEL/FINISH)", "CANCEL"));
+                        o.put("criterio", leer(sc, "Criterio (parametro/estacion/nivel/antes)", "estacion"));
+                        o.put("valor", leer(sc, "Valor", "103"));
                         ejecutar("purgar", o);
                         break;
                     case "7":
@@ -323,8 +353,7 @@ public final class Main {
                         ejecutar("benchmark", o);
                         break;
                     case "10":
-                        o.put("pid", leer(sc, "pid", "100000001"));
-                        ejecutar("eliminar", o);
+                        ejecutar("recuperar", o);
                         break;
                     case "11":
                         ejecutar("demo", o);
@@ -336,6 +365,11 @@ public final class Main {
                         break;
                     case "13":
                         ejecutar("e2e", o);
+                        break;
+                    case "14":
+                        o.put("archivo", leer(sc, "Archivo", "1"));
+                        o.put("pos", leer(sc, "Posicion", "1"));
+                        ejecutar("leer", o);
                         break;
                     case "0":
                         return;
@@ -355,20 +389,24 @@ public final class Main {
     }
 
     private static void ayuda() {
-        System.out.println("Uso: java -cp out lsdfms.Main <comando> [opciones]   (sin argumentos abre el menu)");
-        System.out.println("  generar   --archivos 8 --mb 64 [--hilos N] [--semilla 2026]   genera F001..Fn");
-        System.out.println("  index     [--hilos N]                    INDEX(): construye los indices en paralelo");
-        System.out.println("  buscar    --id N | --pid N               acceso directo mediante el indice");
-        System.out.println("  eliminar  --id N | --pid N               eliminacion logica puntual");
-        System.out.println("  purgar    --estado CANCEL | --usuario U  eliminacion logica masiva en paralelo");
-        System.out.println("  pack      [--hilos N]                    PACK(): compacta y reindexa en paralelo");
-        System.out.println("  verificar [--paso 2000]                  comprueba datos <-> indices");
-        System.out.println("  servidor  [--clientes 8] [--consultas 120]  servidor de consultas concurrentes");
-        System.out.println("  e2e       [--archivos 5 --mb 16]         prueba extrema a extremo; escribe");
-        System.out.println("                                          resultados/servidor_e2e.txt");
-        System.out.println("  benchmark [--hilos 1,2,4,8] [--repeticiones 3]  mide speedup de INDEX y PACK");
-        System.out.println("  meta      [--esquema]                    muestra el repositorio de metadata");
-        System.out.println("  demo      [--archivos 8 --mb 64]         recorrido completo");
-        System.out.println("Opcion comun: --dir datos   (carpeta del LSDFMS)");
+        List<String> lineas = List.of(
+            "Uso: java -cp out lsdfms.Main <comando> [opciones]   (sin argumentos abre el menu)",
+            "  generar   --archivos 8 --mb 64 [--hilos N] [--semilla 2026]  genera F001..Fn",
+            "  index     [--hilos N]                     INDEX(): tramos en paralelo + un hilo por indice",
+            "  buscar    --id N | --campo estacion|parametro|cuenca --clave N | --campo fecha --desde F [--hasta F]",
+            "  leer      --archivo K --pos I             acceso directo por posicion (seek)",
+            "  eliminar  --id N                          eliminacion logica puntual",
+            "  purgar    --parametro P | --estacion E | --nivel N | --antes F   eliminacion logica masiva",
+            "  pack      [--hilos N] [--fallo pre|mid]   PACK(): compacta y reindexa en paralelo",
+            "  recuperar                                 completa o revierte un PACK interrumpido",
+            "  verificar [--paso 2000]                   comprueba metadata <-> datos <-> indice",
+            "  servidor  [--clientes 8] [--consultas 120]  servidor de consultas concurrentes",
+            "  servidor-web [--puerto 8080] [--host 0.0.0.0]  API HTTP + interfaz web",
+            "  e2e       [--archivos 5 --mb 16]          prueba extremo a extremo -> resultados/e2e_aquadata.txt",
+            "  benchmark [--hilos 1,2,4,8] [--repeticiones 3]  speedup y equivalencia serial/paralelo",
+            "  meta      [--esquema]                     muestra el repositorio de metadata",
+            "  demo      [--archivos 8 --mb 64]          recorrido completo",
+            "Opcion comun: --dir datos   (carpeta del LSDFMS; tambien AQUADATA_DIR)");
+        lineas.forEach(System.out::println);
     }
 }

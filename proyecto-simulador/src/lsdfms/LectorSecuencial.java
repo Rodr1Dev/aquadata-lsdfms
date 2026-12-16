@@ -6,67 +6,78 @@ import java.io.RandomAccessFile;
 import java.nio.file.Path;
 
 /**
- * Recorre secuencialmente los registros de un archivo de datos usando
- * RandomAccessFile y un buffer propio de 1 MB (una llamada al sistema por
- * bloque y no por registro).
+ * Recorre las ranuras [desde, hasta) de un archivo de datos usando
+ * RandomAccessFile y un buffer propio de ~1 MB que siempre contiene ranuras
+ * completas (una llamada al sistema por bloque y no por registro).
+ *
+ * Como todas las ranuras miden W bytes, cualquier tramo del archivo se puede
+ * leer de forma independiente: es lo que permite particionar los datos entre
+ * hilos (paralelismo a nivel de datos).
  *
  * Tras cada llamada exitosa a siguiente():
- *   buf[pos .. pos+len) contiene el registro, y offset es su posicion
- *   dentro del archivo (la referencia que se guarda en el indice).
+ *   buf[pos .. pos+len) contiene el registro, y offset es la posicion de su
+ *   ranura dentro del archivo (la referencia que se guarda en el indice).
  */
 final class LectorSecuencial implements Closeable {
     final RandomAccessFile raf;
-    final byte[] buf = new byte[Formato.TAM_BLOQUE];
+    final byte[] buf;
+    final int ancho;
     int pos;
     int len;
     long offset;
 
-    private int ini = 0;          // primer byte no consumido del buffer
-    private int fin = 0;          // bytes validos en el buffer
+    private final Path ruta;
+    private final long finTramo;
     private long base;            // offset en el archivo de buf[0]
-    private long posLectura;      // proxima posicion a leer del archivo
-    private final long finDatos;
+    private int ini = 0;          // proxima ranura dentro del buffer
+    private int fin = 0;          // bytes validos en el buffer
     private int sucioIni = -1;    // rango del buffer modificado (marcas de eliminacion)
     private int sucioFin = -1;
 
-    LectorSecuencial(Path ruta, String modo, long finDatos) throws IOException {
+    LectorSecuencial(Path ruta, String modo, CabeceraArchivo cab) throws IOException {
+        this(ruta, modo, cab, 0, cab.totalRegistros);
+    }
+
+    LectorSecuencial(Path ruta, String modo, CabeceraArchivo cab, long desde, long hasta) throws IOException {
+        if (desde < 0 || hasta > cab.totalRegistros || desde > hasta) {
+            throw new IllegalArgumentException("Tramo de ranuras invalido [" + desde + ", " + hasta + ")");
+        }
+        this.ruta = ruta;
         this.raf = new RandomAccessFile(ruta.toFile(), modo);
-        this.base = Formato.TAM_CABECERA;
-        this.posLectura = Formato.TAM_CABECERA;
-        this.finDatos = finDatos;
+        this.ancho = cab.ancho;
+        this.buf = new byte[Math.max(1, Formato.TAM_BLOQUE / ancho) * ancho];
+        this.base = cab.offsetRanura(desde);
+        this.finTramo = cab.offsetRanura(hasta);
     }
 
     boolean siguiente() throws IOException {
-        if (base + ini >= finDatos) return false;
-        if (!asegurar(4)) throw new IOException("Archivo truncado en offset " + (base + ini));
-        int l = Bytes.getInt(buf, ini);
-        if (l < Formato.OFF_CARGA || l > Formato.MAX_REGISTRO) {
-            throw new IOException("Registro corrupto en offset " + (base + ini) + " (longitud " + l + ")");
+        if (ini == fin && !cargar()) return false;
+        String error = Formato.validar(buf, ini, ancho);
+        if (error != null) {
+            throw new IOException(ruta.getFileName() + ": registro corrupto en offset " + (base + ini) + " (" + error + ")");
         }
-        if (!asegurar(l)) throw new IOException("Registro truncado en offset " + (base + ini));
         pos = ini;
-        len = l;
+        len = Bytes.getInt(buf, ini);
         offset = base + ini;
-        ini += l;
+        ini += ancho;
         return true;
     }
 
-    /** Garantiza que haya al menos n bytes disponibles a partir de ini. */
-    private boolean asegurar(int n) throws IOException {
-        if (fin - ini >= n) return true;
+    private boolean cargar() throws IOException {
         grabarMarcas();
-        int resto = fin - ini;
-        System.arraycopy(buf, ini, buf, 0, resto);
-        base += ini;
+        base += fin;
         ini = 0;
-        fin = resto;
-        raf.seek(posLectura);
-        while (fin < n) {
-            int r = raf.read(buf, fin, buf.length - fin);
-            if (r < 0) return false;
-            fin += r;
-            posLectura += r;
+        fin = 0;
+        long resto = finTramo - base;
+        if (resto <= 0) return false;
+        int pedir = (int) Math.min(buf.length, resto);
+        raf.seek(base);
+        try {
+            raf.readFully(buf, 0, pedir);
+        } catch (java.io.EOFException e) {
+            throw new IOException(ruta.getFileName() + ": archivo truncado en offset " + base, e);
         }
+        fin = pedir;
         return true;
     }
 
