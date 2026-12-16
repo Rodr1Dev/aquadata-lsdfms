@@ -1,0 +1,7 @@
+# Archivos que se ejecutan o leen en Linux: siempre LF
+*.sh text eol=lf
+*.service text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+*.env.ejemplo text eol=lf
+*.bat text eol=crlf
