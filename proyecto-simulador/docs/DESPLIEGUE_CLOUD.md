@@ -91,4 +91,28 @@ Genera en `resultados/cloud/`:
 |---|---|
 | Imagen Docker construida y E2E dentro del contenedor | hecho (PASS) |
 | Script de instalación y evidencia | listo; sintaxis y validaciones probadas; `deploy/operacion.sh` probado contra el contenedor (generar, index, purgar, pack, verificar y el rechazo de un PACK sin confirmación) |
-| Instalación en la VM cloud y `evidencia` | pendiente: el equipo debe elegir entre una VM dedicada temporal o la VM actual en modo compartido |
+| Instalación en la VM cloud y `evidencia` | hecho en Azure (16/12/2026), ver abajo |
+
+## Despliegue realizado: Azure for Students
+
+La VM de DigitalOcean no se usó (ver el análisis anterior). Se creó una VM dedicada desde Azure Cloud Shell:
+
+```bash
+az group create -n aquadata -l westus2
+az vm create -g aquadata -n aquadata-vm -l westus2 --image Ubuntu2404 --size Standard_B4s_v2 \
+  --admin-username azureuser --ssh-key-values "<clave pública de ~/.ssh/aquadata_azure.pub>" --public-ip-sku Standard
+az vm open-port -g aquadata -n aquadata-vm --port 8080 --priority 1010
+```
+
+La suscripción de estudiante solo admite las regiones westus, westus2, westus3, northcentralus y brazilsouth, con 6 vCPU por región. Las familias DASv5 y DSv5 tienen cuota 0, y B4ms no tenía capacidad en westus2; `Standard_B4s_v2` (familia Bsv2, cuota 10) sí se pudo crear.
+
+```bash
+cd proyecto-simulador
+AQUADATA_ENTORNO="Azure for Students, westus2, Standard_B4s_v2 (4 vCPU, 16 GB)" \
+  deploy/desplegar.sh instalar azureuser@4.155.211.134 ~/.ssh/aquadata_azure
+deploy/desplegar.sh evidencia azureuser@4.155.211.134 ~/.ssh/aquadata_azure
+```
+
+Resultado en `resultados/cloud/`: operaciones INDEX, purga, PACK, verificación y benchmark completadas en la VM; E2E completa en la VM en PASS; benchmark en disco y en memoria; historial del servidor y `sha256.txt`. Interfaz pública: `http://4.155.211.134:8080` (capturas `resultados/capturas/06_cloud_inicio_azure.jpg` y `07_cloud_configuracion_azure.jpg`).
+
+Costo y limpieza: la VM consume créditos mientras está encendida. Para pausarla sin perder los datos se usa `az vm deallocate -g aquadata -n aquadata-vm` (y `az vm start` para volver a encenderla; la IP pública Standard se conserva). Después de la entrega se borra todo con `az group delete -n aquadata`.

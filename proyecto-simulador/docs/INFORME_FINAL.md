@@ -99,21 +99,46 @@ Lectura de los números:
 
 El profesor indicó que los procesos deben correr en un servidor remoto y que se puede asumir un solo servidor. Adoptamos un servidor virtual: la misma JVM atiende la API y ejecuta INDEX y PACK con todos sus hilos en la VM. No lo presentamos como clúster: los hilos comparten la memoria y el disco de una máquina.
 
-Preparado y verificado:
+Primero se analizó la VM que ya tenía el equipo en DigitalOcean: 1 vCPU y 2 GB de RAM, y además atiende un sistema en producción con PostgreSQL. No servía para mostrar paralelismo y desplegar ahí arriesgaba ese sistema, así que se creó una VM dedicada en **Azure for Students**:
 
-- imagen Docker (`Dockerfile`) construida localmente; la E2E completa dentro del contenedor Linux dio PASS;
-- sin `AQUADATA_TOKEN` el servidor se niega a escuchar en la red; con token, las operaciones exigen la cabecera correspondiente;
-- `deploy/desplegar.sh instalar` instala Java, la aplicación y el servicio systemd en una VM Ubuntu por SSH, y `deploy/desplegar.sh evidencia` ejecuta generar, INDEX, purga, PACK y verificación en la VM por la API, corre la E2E remota y trae los artefactos con sus SHA-256.
+| Dato | Valor |
+|---|---|
+| VM | `aquadata-vm`, región westus2, `Standard_B4s_v2` |
+| CPU | Intel Xeon Platinum 8370C, 4 vCPU = 2 núcleos físicos con hyperthreading |
+| Memoria / disco | 16 GB / Premium SSD 30 GB (ráfagas por créditos) |
+| Sistema | Ubuntu 24.04, OpenJDK 17.0.21, servicio systemd `aquadata` |
+| Acceso | `http://4.155.211.134:8080`, operaciones protegidas con token |
 
-La instalación en la VM del equipo y la evidencia remota quedan pendientes de autorización para usar ese servidor (detalle en `docs/DESPLIEGUE_CLOUD.md`).
+La suscripción de estudiante solo permite cinco regiones (westus, westus2, westus3, northcentralus, brazilsouth) y tiene una cuota de 6 vCPU por región. La VM se creó con la CLI de Azure desde Cloud Shell y la aplicación se instaló con `deploy/desplegar.sh instalar`.
+
+Ejecutado en la VM con `deploy/desplegar.sh evidencia` (artefactos en `resultados/cloud/` con sus SHA-256):
+
+- generar 8 × 64 MB (2 236 710 registros, 529 MB) → INDEX (16 tramos, 5 hilos de índice) → purga de la estación RJ-03 (181 564 registros) → PACK con reindexación → verificación correcta (21 525 referencias);
+- la E2E completa en la VM (5 × 64 MB, 4 hilos): **PASS**, incluidos los cortes de PACK en una JVM hija;
+- la interfaz servida desde Azure (capturas `06_cloud_inicio_azure.jpg` y `07_cloud_configuracion_azure.jpg`).
+
+Benchmark en la VM con los datos en memoria (`/dev/shm`, 8 × 64 MB, mejor de 3), que aísla el paralelismo de CPU del disco:
+
+| Hilos | INDEX | Speedup | PACK | Speedup | Índice = serial |
+|---|---|---|---|---|---|
+| 1 | 917 ms | 1,00 | 386 ms | 1,00 | sí |
+| 2 | 462 ms | 1,98 | 218 ms | 1,77 | sí |
+| 4 | 437 ms | 2,10 | 189 ms | 2,04 | sí |
+
+Con 2 hilos el speedup es casi ideal (99 % de eficiencia en INDEX). Pasar a 4 hilos apenas mejora porque la VM tiene solo 2 núcleos físicos: los otros 2 vCPU son hyperthreads que comparten unidades de ejecución.
+
+Con los datos en el disco de la VM (`resultados/cloud/benchmark_cloud.csv`), la fase 1 de INDEX también escala (610 → 308 → 278 ms). En cambio, la fase 2 y PACK dependen de la escritura: el disco Premium pequeño trabaja por ráfagas (unos 177 MB/s medidos con `dd`) y, cuando se acaban los créditos, baja mucho, así que esos tiempos varían de una corrida a otra. Es la misma conclusión que en local: la parte limitada por E/S no escala con más hilos.
 
 ## 10. Verificación
 
 | Prueba | Resultado | Artefacto |
 |---|---|---|
 | E2E del motor (5 × 16 MB, 30 comprobaciones) | PASS | `resultados/e2e_aquadata.txt` |
-| E2E de la API web (30 comprobaciones) | PASS | `resultados/e2e_web.txt` |
+| E2E de la API web (31 comprobaciones) | PASS | `resultados/e2e_web.txt` |
 | E2E dentro del contenedor Linux | PASS | `resultados/contenedor/e2e_aquadata_contenedor.txt` |
+| E2E en la VM de Azure (5 × 64 MB, 4 hilos) | PASS | `resultados/cloud/e2e_aquadata_cloud.txt` |
+| INDEX, purga, PACK y verificación por la API en Azure | completados | `resultados/cloud/evidencia_cloud.txt` |
+| Benchmark en Azure (memoria y disco) | índice idéntico al serial | `resultados/cloud/benchmark_cloud_tmpfs.csv`, `benchmark_cloud.csv` |
 | Benchmark 1..16 hilos con equivalencia SHA-256 | índice idéntico en todas las configuraciones | `resultados/benchmark.csv` |
 | Demo completa (8 × 64 MB) | completada | `resultados/demo_salida.txt` |
 
@@ -125,3 +150,4 @@ La instalación en la VM del equipo y la evidencia remota quedan pendientes de a
 - La fase 2 de INDEX no puede usar más de cinco hilos (uno por índice) y queda limitada por la escritura en disco.
 - La CLI y el servidor web no deben operar a la vez sobre la misma carpeta: el candado de lectura/escritura vive dentro de la JVM del servidor.
 - Topología de un solo servidor; la distribución en varios nodos no se implementó.
+- La VM de Azure consume créditos mientras está encendida: hay que apagarla (`az vm deallocate`) o borrar el grupo de recursos `aquadata` después de la presentación.

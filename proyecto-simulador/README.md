@@ -68,6 +68,7 @@ Detalles: `docs/MODELO_DATOS.md` (formatos), `docs/CONTRATO_API.md` (API), `docs
 | `java -cp out lsdfms.Main e2e-web` | la API en el orden de la interfaz, confirmaciones, defensas (415, 403, 421, 401) y exclusión de operaciones simultáneas | `resultados/e2e_web.txt` |
 | `java -cp out lsdfms.Main benchmark` | tiempos y speedup de INDEX y PACK con 1..N hilos y equivalencia del índice | `resultados/benchmark.csv` |
 | E2E dentro del contenedor | lo mismo que `e2e`, en Linux | `resultados/contenedor/e2e_aquadata_contenedor.txt` |
+| `deploy/desplegar.sh evidencia` | INDEX, purga, PACK, verificación, benchmark y E2E ejecutados en la VM de Azure | `resultados/cloud/` |
 
 `resultados/capturas/` tiene capturas de la interfaz sobre un repositorio de 1 GB. Los códigos de salida son 0 solo si todas las comprobaciones pasan.
 

@@ -1,0 +1,39 @@
+AquaData LSDFMS - evidencia de ejecucion remota
+Fecha local : 2026-12-16 13:38:54 -0500
+Destino     : azureuser@4.155.211.134 (puerto 8080)
+
+== Servidor (datos leidos por SSH) ==
+aquadata-vm
+Linux 7.0.0-1020-azure x86_64
+nucleos: 4
+               total        used        free      shared  buff/cache   available
+Mem:           15982        1332       12867           3        2088       14650
+/dev/root        29G  3.4G   25G  12% /
+openjdk version "17.0.21.1" 2026-11-17
+active
+proveedor/region (metadata de la VM, si el proveedor la expone):
+"location":"westus2"
+"storageAccountType":"Premium_LRS"
+"vmSize":"Standard_B4s_v2"
+
+== Servicio (modo dedicado; sin token, solo lectura) ==
+{"ok":true,"aplicacion":"AquaData LSDFMS","hora":"2026-12-16T13:39:03.350541077-05:00"}
+entorno: {"host":"aquadata-vm","nucleos":4,"java":"17.0.21.1","so":"Linux 7.0.0-1020-azure","arquitectura":"amd64","memoriaMaxMB":11192,"memoriaUsadaMB":337,"despliegue":"Azure for Students, westus2, Standard_B4s_v2 (4 vCPU, 16 GB)"}
+== Operaciones ejecutadas en el servidor ==
+  GENERAR COMPLETADO "GENERAR: 8 archivos, 2,236,710 registros, 529.0 MB"
+  INDEX COMPLETADO "INDEX: 2,236,710 registros x 5 columnas en 1,994 ms (fase 1: 455 ms en 16 tramos; fase 2: 1,538 ms con un hilo por indice)"
+  PURGAR COMPLETADO "PURGAR estacion=103: 181,564 registros marcados (42.9 MB de ranuras por recuperar con PACK)"
+  PACK COMPLETADO "PACK: 181,564 registros eliminados fisicamente, 42.9 MB recuperados en 2,931 ms; reindexacion en 1,866 ms"
+  VERIFICAR COMPLETADO "VERIFICAR: CORRECTO, 21,525 referencias comprobadas en 183 ms"
+Benchmark en el servidor (1 hilo vs N, mismo repositorio):
+  BENCHMARK COMPLETADO "BENCHMARK 1,2,4 hilos: indice paralelo identico al serial"
+repositorio: {"ruta":"/var/lib/aquadata/datos","existe":true,"ultimaOperacion":"INDEX (4 hilos)","actualizado":"2026-12-16 13:41:04","archivos":8,"registrosTotales":2055146,"registrosActivos":2055146,"eliminadosLogicos":0,"tamanoDatos":509676848,"bytesRelleno":259033934,"bytesEliminados":0,"anchoRanura":248,"tamanoIndice":164411712,"generacionDatos":8,"indiceVigente":true}
+== E2E completa en el servidor ==
+codigo de salida: 0
+== Benchmark con datos en memoria (/dev/shm) ==
+  HILOS  |   INDEX ms  SPEEDUP EFICIENCIA |    PACK ms  SPEEDUP EFICIENCIA | INDICE = SERIAL
+  1      |        917     1.00       100% |        386     1.00       100% | SI
+  2      |        462     1.98        99% |        218     1.77        89% | SI
+  4      |        437     2.10        52% |        189     2.04        51% | SI
+  Equivalencia serial/paralelo del indice: CORRECTA
+RESULTADO: PASS (0 comprobaciones fallidas)

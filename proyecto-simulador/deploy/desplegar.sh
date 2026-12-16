@@ -107,7 +107,9 @@ if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
 fi
 for _ in $(seq 1 30); do
   if curl -fsS "http://127.0.0.1:$PUERTO/health" >/dev/null 2>&1; then
-    if ! ss -ltn "sport = :$PUERTO" | grep -q "$ESCUCHA:$PUERTO"; then
+    # Java publica 0.0.0.0 como "*" (todas las interfaces, IPv4 e IPv6).
+    if [[ "$ESCUCHA" == "0.0.0.0" ]]; then PATRON="(\*|0\.0\.0\.0|\[::\]):$PUERTO"; else PATRON="127\.0\.0\.1:$PUERTO"; fi
+    if ! ss -ltn "sport = :$PUERTO" | grep -Eq "$PATRON"; then
       echo "El servicio no escucha en $ESCUCHA:$PUERTO como pide el modo $MODO; se detiene"
       ss -ltn "sport = :$PUERTO"
       systemctl stop aquadata
@@ -154,7 +156,11 @@ evidencia() {
     echo "== Servidor (datos leidos por SSH) =="
     remoto 'hostname; uname -srm; echo "nucleos: $(nproc)"; free -m | sed -n 1,2p; df -h /var/lib/aquadata | tail -1; java -version 2>&1 | head -1; systemctl is-active aquadata'
     echo "proveedor/region (metadata de la VM, si el proveedor la expone):"
-    remoto 'curl -fsS -m 2 http://169.254.169.254/metadata/v1/region 2>/dev/null && echo || echo "  no disponible"'
+    # DigitalOcean y Azure publican la region en su servicio de metadata.
+    remoto 'curl -fsS -m 2 http://169.254.169.254/metadata/v1/region 2>/dev/null && echo \
+      || curl -fsS -m 2 -H Metadata:true "http://169.254.169.254/metadata/instance/compute?api-version=2021-02-01" 2>/dev/null \
+        | grep -o "\"\(location\|vmSize\|storageAccountType\)\":\"[^\"]*\"" | sort -u \
+      || echo "  no disponible"'
     echo
     echo "== Servicio (modo $MODO; sin token, solo lectura) =="
     leer /health; echo
@@ -170,24 +176,44 @@ evidencia() {
     operacion '{"tipo":"purgar","criterio":"estacion","valor":103,"confirmar":true}'
     operacion '{"tipo":"pack","confirmar":true}'
     operacion '{"tipo":"verificar","paso":500}'
+    if [[ "$MODO" == "dedicado" ]]; then
+      echo "Benchmark en el servidor (1 hilo vs N, mismo repositorio):"
+      operacion "{\"tipo\":\"benchmark\",\"hilos\":\"1,2,$(remoto nproc)\",\"repeticiones\":3,\"confirmar\":true}"
+    fi
     leer /api/estado | sed -E 's/.*"repositorio":(\{[^}]*\}).*/repositorio: \1/'
     echo
   } | tee "$informe"
 
   echo "== E2E completa en el servidor ==" | tee -a "$informe"
-  local java_opts="" archivos="${E2E_ARCHIVOS:-5}" mb="${E2E_MB:-64}"
+  local java_opts="" archivos="${E2E_ARCHIVOS:-5}" mb="${E2E_MB:-64}" hilos
+  hilos="$(remoto nproc)"
   if [[ "$MODO" == "compartido" ]]; then
     java_opts="-Xmx384m"
+    hilos=2
     archivos="${E2E_ARCHIVOS:-4}"
     mb="${E2E_MB:-16}"
   fi
   remoto "cd /opt/aquadata && sudo -u aquadata nice -n 15 ionice -c3 java $java_opts -cp out lsdfms.Main e2e --dir /var/lib/aquadata/datos_e2e \
-    --archivos $archivos --mb $mb --hilos 2 --salida /var/lib/aquadata/resultados/e2e_aquadata.txt > /dev/null; \
+    --archivos $archivos --mb $mb --hilos $hilos --salida /var/lib/aquadata/resultados/e2e_aquadata.txt > /dev/null; \
     echo \"codigo de salida: \$?\"" | tee -a "$informe"
   remoto 'sudo cat /var/lib/aquadata/resultados/e2e_aquadata.txt' > "$salida/e2e_aquadata_cloud.txt"
   remoto 'sudo cat /var/lib/aquadata/resultados/historial.jsonl' > "$salida/historial_cloud.jsonl"
+  remoto 'sudo cat /var/lib/aquadata/resultados/benchmark.csv 2>/dev/null' > "$salida/benchmark_cloud.csv" || rm -f "$salida/benchmark_cloud.csv"
+  if [[ "$MODO" == "dedicado" ]]; then
+    # El disco de una VM pequena tiene rafagas por creditos; con los datos en memoria (tmpfs)
+    # el benchmark mide solo el paralelismo de CPU del algoritmo.
+    echo "== Benchmark con datos en memoria (/dev/shm) ==" | tee -a "$informe"
+    remoto "cd /opt/aquadata && D=/dev/shm/aquadata_bench && sudo -u aquadata java -cp out lsdfms.Main generar --dir \$D \
+      --archivos 8 --mb 64 > /dev/null && sudo -u aquadata java -cp out lsdfms.Main benchmark --dir \$D --hilos 1,2,\$(nproc) \
+      --repeticiones 3 --csv /tmp/benchmark_tmpfs.csv | grep -E 'HILOS|^  [0-9]+ +\\||Equivalencia'; sudo rm -rf \$D; cat /tmp/benchmark_tmpfs.csv" \
+      > "$salida/benchmark_cloud_tmpfs.log"
+    grep -v '^hilos,\|^[0-9]*,' "$salida/benchmark_cloud_tmpfs.log" | tee -a "$informe"
+    grep '^hilos,\|^[0-9]*,' "$salida/benchmark_cloud_tmpfs.log" > "$salida/benchmark_cloud_tmpfs.csv"
+    rm -f "$salida/benchmark_cloud_tmpfs.log"
+  fi
   grep -E '^RESULTADO' "$salida/e2e_aquadata_cloud.txt" | tee -a "$informe"
-  sha256sum "$salida"/*.txt "$salida"/*.jsonl | tee "$salida/sha256.txt"
+  rm -f "$salida/sha256.txt"
+  (cd "$salida" && sha256sum e2e_aquadata_cloud.txt evidencia_cloud.txt historial_cloud.jsonl ./*.csv) | tee "$salida/sha256.txt"
 }
 
 case "$ACCION" in

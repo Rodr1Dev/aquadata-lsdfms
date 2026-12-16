@@ -139,15 +139,15 @@
 
 - [x] Confirmar la topología exigida por el profesor antes de elegir infraestructura.
 - [x] Preparar configuración por entorno y eliminar rutas/IP codificadas.
-- [ ] Desplegar primero en el mínimo entorno remoto que satisfaga la decisión confirmada.
+- [x] Desplegar primero en el mínimo entorno remoto que satisfaga la decisión confirmada.
 - [x] Si se requiere multi-nodo, definir protocolo de comunicación, distribución de tareas, fallos de nodo y coordinación. (No aplica: se confirmó un solo servidor.)
-- [ ] Si se usa un solo servidor virtual, demostrar que las operaciones se ejecutan remotamente y que el paralelismo se produce dentro del servidor.
+- [x] Si se usa un solo servidor virtual, demostrar que las operaciones se ejecutan remotamente y que el paralelismo se produce dentro del servidor.
 - [x] Documentar acceso, configuración, logs, persistencia y recuperación.
 
 **Entregable:** ejecución remota reproducible.  
 **Cierre:** E2E desplegado en cloud, con evidencia del host/entorno y ejecución real de INDEX y PACK.
 
-**Evidencia y estado:** topología de un servidor virtual (notas del profesor: "se puede asumir un solo servidor", "los procesos deben estar en la nube"). Configuración solo por variables de entorno; `Dockerfile` construido y E2E completa dentro del contenedor Linux en PASS (`resultados/contenedor/e2e_aquadata_contenedor.txt`); el servidor exige `AQUADATA_TOKEN` para escuchar en la red; `deploy/desplegar.sh` (instalar / evidencia) y `deploy/operacion.sh` probados contra el contenedor. **Bloqueo:** la instalación en la VM del equipo y la evidencia remota (`resultados/cloud/`) esperan autorización para usar ese servidor; se ejecutan con `deploy/desplegar.sh instalar|evidencia usuario@IP clave`.
+**Evidencia:** topología de un servidor virtual (notas del profesor: "se puede asumir un solo servidor", "los procesos deben estar en la nube"). La VM de DigitalOcean del equipo se analizó y se descartó: 1 vCPU, 2 GB y un sistema en producción. Se desplegó en una VM dedicada de Azure for Students (`aquadata-vm`, westus2, `Standard_B4s_v2`: 4 vCPU sobre 2 núcleos físicos, 16 GB, Ubuntu 24.04) con `deploy/desplegar.sh instalar`; interfaz pública en `http://4.155.211.134:8080`, operaciones protegidas con token. `deploy/desplegar.sh evidencia` ejecutó en la VM generar (529 MB), INDEX, purga, PACK, verificación y benchmark, y la E2E completa en PASS (`resultados/cloud/`, con SHA-256). Paralelismo dentro del servidor, con datos en memoria: INDEX 1,98× y PACK 1,77× con 2 hilos, e índice idéntico al serial (`resultados/cloud/benchmark_cloud_tmpfs.csv`). Imagen Docker y E2E en contenedor como alternativa (`resultados/contenedor/`).
 
 ## Fase 9 — Rendimiento, robustez y entrega
 
@@ -179,5 +179,6 @@
 | 2026-12-16 | Fases 2 a 6: motor v2 del Rímac (ranuras, índice de 5 columnas, PACK recuperable) | `feat: migrate LSDFMS engine to AquaData v2 slot format` | `resultados/e2e_aquadata.txt` (PASS) | Completado |
 | 2026-12-16 | Fase 7: interfaz web y E2E de la API | `feat: add AquaData web interface and HTTP E2E`, `fix: reject non-local Host headers when the API runs without a token` | `resultados/e2e_web.txt` (PASS), `resultados/capturas/` | Completado |
 | 2026-12-16 | Fase 6: benchmark serial vs paralelo en 1 GB | `test: record serial vs parallel benchmark on 1 GB` | `resultados/benchmark.csv` | Completado |
-| 2026-12-16 | Fase 8: imagen Docker y scripts de despliegue | `feat: add container image and single-VM deployment scripts`, `fix: keep the operations token off HTTP and the command line in deploy scripts` | `resultados/contenedor/e2e_aquadata_contenedor.txt` (PASS) | Despliegue en la VM pendiente de autorización |
+| 2026-12-16 | Fase 8: imagen Docker y scripts de despliegue | `feat: add container image and single-VM deployment scripts`, `fix: keep the operations token off HTTP and the command line in deploy scripts` | `resultados/contenedor/e2e_aquadata_contenedor.txt` (PASS) | Completado |
 | 2026-12-16 | Fase 9: documentación final | `docs: rewrite README and final report for the Rimac case` | `proyecto-simulador/README.md`, `docs/INFORME_FINAL.md` | Completado |
+| 2026-12-16 | Fase 8: despliegue y evidencia en Azure for Students | `feat: deploy to Azure and record cloud evidence` | `resultados/cloud/` (E2E PASS, benchmark), `resultados/capturas/06_*`, `07_*` | Completado |

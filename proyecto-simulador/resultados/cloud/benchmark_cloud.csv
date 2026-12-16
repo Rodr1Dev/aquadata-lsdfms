@@ -1,0 +1,4 @@
+hilos,index_ms,index_fase1_ms,index_fase2_ms,index_speedup,index_eficiencia,pack_ms,pack_speedup,pack_eficiencia,indice_sha256,igual_a_serial
+1,1864,581,1282,1.000,1.000,2937,1.000,1.000,993723239e1ccfcf2a37d6d6aeaeaab997f320cfea8d96d023c50f897a148571,true
+2,1831,300,1531,1.018,0.509,2932,1.002,0.501,993723239e1ccfcf2a37d6d6aeaeaab997f320cfea8d96d023c50f897a148571,true
+4,1849,283,1566,1.008,0.252,2941,0.999,0.250,993723239e1ccfcf2a37d6d6aeaeaab997f320cfea8d96d023c50f897a148571,true
