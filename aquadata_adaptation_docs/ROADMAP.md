@@ -149,4 +149,4 @@
 | 2026-12-15 | Fase 1: modelo de datos y contrato API | `c9375e2` | `docs/MODELO_DATOS.md`, `docs/CONTRATO_API.md` | Completado |
 | 2026-12-15 | Fase 7: interfaz web AquaData (worktree `feat/web-ui`, fusionado) | `a02ae1d` | `proyecto-simulador/web/` (HTML/CSS/JS sin dependencias) | Completado |
 | 2026-12-16 | Fases 2–7: motor AquaData v2 (5 índices, PACK recuperable, segmentación, API/historial) | `ded6194` | `src/lsdfms/`, `docs/CONTRATO_API.md`; pruebas locales e2e/benchmark | Completado |
-| 2026-12-16 | Fases 2–7 y 9: evidencias E2E, benchmark real, capturas, informe y despliegue preparado | `docs: add final report, deployment guide and evidence` | `resultados/e2e_aquadata.txt` PASS, `e2e_web.txt` PASS, `benchmark.csv`, `capturas/`, `docs/EVIDENCIAS.md`, `docs/INFORME_FINAL.md`, `docs/DESPLIEGUE.md` | Completado (Fase 8 remota pendiente) |
+| 2026-12-16 | Fases 2–7 y 9: evidencias E2E, benchmark real, capturas, informe y despliegue preparado | `0eb2717` | `resultados/e2e_aquadata.txt` PASS, `e2e_web.txt` PASS, `benchmark.csv`, `capturas/`, `docs/EVIDENCIAS.md`, `docs/INFORME_FINAL.md`, `docs/DESPLIEGUE.md` | Completado (Fase 8 remota pendiente) |
