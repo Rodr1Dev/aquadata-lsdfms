@@ -118,7 +118,7 @@
 **Entregable:** motor paralelo verificable para las operaciones seleccionadas.  
 **Cierre:** E2E de escenario medio/alto con varios archivos y particiones; resultados equivalentes; artefacto con métricas y logs.
 
-**Evidencia:** fase 1 de INDEX con paralelismo de datos (tramos de 262 144 ranuras repartidos por `ColaSincronizada`) y fase 2 con paralelismo funcional (un hilo por índice escribiendo regiones disjuntas del mismo archivo), según las notas del profesor del 19/11. `resultados/benchmark.csv` (1 GB, 8 archivos): INDEX 1 803 → 707 ms (2,55×), PACK 1 248 → 454 ms (2,75×), índice idéntico al serial con 1, 2, 4, 8 y 16 hilos. Límites explicados en `docs/INFORME_FINAL.md`, sección 8.
+**Evidencia:** fase 1 de INDEX con paralelismo de datos (tramos de 262 144 ranuras repartidos por `ColaSincronizada`) y fase 2 con paralelismo funcional (un hilo por índice escribiendo regiones disjuntas del mismo archivo), según las notas del profesor del 19/11. `resultados/benchmark.csv` (1 GB, 8 archivos): INDEX 2 137 → 832 ms (2,57×), PACK 1 637 → 553 ms (2,96×) con 8 hilos, índice idéntico al serial con 1, 2, 4, 8 y 16 hilos. Límites explicados en `docs/INFORME_FINAL.md`, sección 8.
 
 ## Fase 7 — Interfaz y experiencia AquaData
 
@@ -147,7 +147,7 @@
 **Entregable:** ejecución remota reproducible.  
 **Cierre:** E2E desplegado en cloud, con evidencia del host/entorno y ejecución real de INDEX y PACK.
 
-**Evidencia:** topología de un servidor virtual (notas del profesor: "se puede asumir un solo servidor", "los procesos deben estar en la nube"). La VM de DigitalOcean del equipo se analizó y se descartó: 1 vCPU, 2 GB y un sistema en producción. Se desplegó en una VM dedicada de Azure for Students (`aquadata-vm`, westus2, `Standard_B4s_v2`: 4 vCPU sobre 2 núcleos físicos, 16 GB, Ubuntu 24.04) con `deploy/desplegar.sh instalar`; interfaz pública en `http://4.155.211.134:8080`, operaciones protegidas con token. `deploy/desplegar.sh evidencia` ejecutó en la VM generar (529 MB), INDEX, purga, PACK, verificación y benchmark, y la E2E completa en PASS (`resultados/cloud/`, con SHA-256). Paralelismo dentro del servidor, con datos en memoria: INDEX 1,98× y PACK 1,77× con 2 hilos, e índice idéntico al serial (`resultados/cloud/benchmark_cloud_tmpfs.csv`). Imagen Docker y E2E en contenedor como alternativa (`resultados/contenedor/`).
+**Evidencia:** topología de un servidor virtual (notas del profesor: "se puede asumir un solo servidor", "los procesos deben estar en la nube"). La VM de DigitalOcean del equipo se analizó y se descartó: 1 vCPU, 2 GB y un sistema en producción. Se desplegó en una VM dedicada de Azure for Students (`aquadata-vm`, westus2, `Standard_B4s_v2`: 4 vCPU sobre 2 núcleos físicos, 16 GB, Ubuntu 24.04) con `deploy/desplegar.sh instalar`; interfaz pública en `http://4.155.211.134:8080`, operaciones protegidas con token. `deploy/desplegar.sh evidencia` ejecutó en la VM generar (529 MB), INDEX, purga, PACK, verificación y benchmark, y la E2E completa en PASS (`resultados/cloud/`, con SHA-256). Paralelismo dentro del servidor, medido sobre una copia en tmpfs desde la propia API: INDEX 1,99× y PACK 1,78× con 2 hilos, 2,10× y 2,04× con 4, e índice idéntico al serial (`resultados/cloud/benchmark_cloud.csv`; contraste en disco en `benchmark_cloud_disco.csv`). Imagen Docker y E2E en contenedor como alternativa (`resultados/contenedor/`).
 
 ## Fase 9 — Rendimiento, robustez y entrega
 

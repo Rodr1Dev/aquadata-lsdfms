@@ -1,9 +1,9 @@
 ==============================================================================
  AquaData LSDFMS - PRUEBA E2E DE LA API WEB
 ==============================================================================
- Fecha     : 2026-12-16 13:58:54
- Servidor  : http://127.0.0.1:50887 (host PcRodr1, 16 nucleos)
- Escenario : 4 archivos x 8 MB, 8 hilos
+ Fecha     : 2026-12-16 18:54:43
+ Servidor  : http://127.0.0.1:49755 (host PcRodr1, 16 nucleos)
+ Escenario : 4 archivos x 8 MB, 16 hilos
 ------------------------------------------------------------------------------
 
 1. INTERFAZ Y ESTADO INICIAL
@@ -19,7 +19,7 @@
   [OK] Host ajeno (DNS rebinding) -> 421
   [OK] generar aceptado (202)
   [OK] segunda operacion mientras generar corre -> 409
-    operacion GENERAR COMPLETADO en 105 ms
+    operacion GENERAR COMPLETADO en 106 ms
   [OK] generar COMPLETADO
   Archivos / registros: 4 / 143,199
   [OK] catalogo con 4 archivos
@@ -32,8 +32,8 @@
   [OK] consulta sin indice -> 409
 
 4. INDEX Y CONSULTAS
-    operacion INDEX COMPLETADO en 153 ms
-  [OK] INDEX COMPLETADO: INDEX: 143,199 registros x 5 columnas en 140 ms (fase 1: 102 ms en 4 tramos; fase 2: 38 ms con un hilo por indice)
+    operacion INDEX COMPLETADO en 152 ms
+  [OK] INDEX COMPLETADO: INDEX: 143,199 registros × 5 columnas en 137 ms (fase 1: 100 ms en 4 tramos; fase 2: 37 ms con un hilo por índice)
   [OK] 5 columnas vigentes en indice.idx
   [OK] estacion 110: 12,459 coincidencias, 71 lecturas del indice
   [OK] ronda de las 06:00: 139 registros en rango
@@ -42,17 +42,17 @@
   [OK] ejemplo DATA -> INDEX: la columna estacion ordena las 9 posiciones
 
 5. PURGA LOGICA Y PACK
-    operacion PURGAR COMPLETADO en 19 ms
+    operacion PURGAR COMPLETADO en 20 ms
   [OK] 12,455 marcados; la consulta omite eliminados hasta PACK
   [OK] estado reporta 12,455 eliminados logicos
-    operacion PACK COMPLETADO en 88 ms
+    operacion PACK COMPLETADO en 85 ms
   [OK] PACK + reindexacion: 130,744 activos, 0 eliminados, indice vigente
   [OK] tras PACK de la estacion 110 solo quedan sus 4 fichas (una por lote)
 
 6. VERIFICAR, HISTORIAL Y MONITOREO
-    operacion VERIFICAR COMPLETADO en 332 ms
-  [OK] verificador por la API: VERIFICAR: CORRECTO, 4,260 referencias comprobadas en 329 ms
-    operacion BENCHMARK COMPLETADO en 452 ms
+    operacion VERIFICAR COMPLETADO en 310 ms
+  [OK] verificador por la API: VERIFICAR: repositorio consistente, 4,260 referencias comprobadas en 307 ms
+    operacion BENCHMARK COMPLETADO en 361 ms
   [OK] benchmark por la API (hilos "1,2"): 2 filas, indice paralelo = serial
   [OK] historial persistente con 6 operaciones
   [OK] monitoreo con metricas reales de la JVM

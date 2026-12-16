@@ -72,9 +72,11 @@ deploy/desplegar.sh evidencia usuario@IP_DE_LA_VM ~/.ssh/clave
 
 Genera en `resultados/cloud/`:
 
-- `evidencia_cloud.txt`: hostname, kernel, núcleos, memoria y disco leídos por SSH; región si la VM expone metadata; `/health` y `/api/config` consultados desde la máquina local; secuencia `generar → index → purgar → pack → verificar` ejecutada en el servidor por la API con su resultado; estado final del repositorio;
+- `evidencia_cloud.txt`: hostname, kernel, núcleos, memoria y disco leídos por SSH; región si la VM expone metadata; `/health` y `/api/config` consultados desde la máquina local; secuencia `generar → index → purgar → pack → verificar → benchmark` ejecutada en el servidor por la API con su resultado; benchmark de contraste en disco; repositorio de trabajo regenerado e indexado al final, para que la interfaz no quede con la estación purgada;
 - `e2e_aquadata_cloud.txt`: la E2E completa ejecutada en la VM (encabezado con el host y el sistema operativo remotos);
 - `historial_cloud.jsonl`: historial de operaciones del servidor;
+- `benchmark_cloud.csv`: benchmark lanzado por la API; en modo dedicado corre sobre una copia en `/dev/shm/aquadata-bench` (variable `AQUADATA_BENCH_DIR` que el instalador escribe en `/etc/aquadata.env`), con la columna `almacenamiento` = `tmpfs`;
+- `benchmark_cloud_disco.csv`: el mismo benchmark por línea de comandos con los datos en el disco de la VM, como contraste;
 - `sha256.txt`: sumas de verificación de los artefactos.
 
 ## Operación, logs y recuperación
@@ -113,6 +115,6 @@ AQUADATA_ENTORNO="Azure for Students, westus2, Standard_B4s_v2 (4 vCPU, 16 GB)" 
 deploy/desplegar.sh evidencia azureuser@4.155.211.134 ~/.ssh/aquadata_azure
 ```
 
-Resultado en `resultados/cloud/`: operaciones INDEX, purga, PACK, verificación y benchmark completadas en la VM; E2E completa en la VM en PASS; benchmark en disco y en memoria; historial del servidor y `sha256.txt`. Interfaz pública: `http://4.155.211.134:8080` (capturas `resultados/capturas/06_cloud_inicio_azure.jpg` y `07_cloud_configuracion_azure.jpg`).
+Resultado en `resultados/cloud/`: operaciones INDEX, purga, PACK, verificación y benchmark completadas en la VM; E2E completa en la VM en PASS; benchmark sobre la copia en tmpfs (INDEX 2,10× y PACK 2,04× con 4 hilos sobre 2 núcleos físicos) y en disco, donde la escritura sincronizada lo deja en 1,0× para INDEX; historial del servidor y `sha256.txt`. Interfaz pública: `http://4.155.211.134:8080` (capturas `resultados/capturas/06_cloud_inicio_azure.jpg` y `07_cloud_configuracion_azure.jpg`).
 
 Costo y limpieza: la VM consume créditos mientras está encendida. Para pausarla sin perder los datos se usa `az vm deallocate -g aquadata -n aquadata-vm` (y `az vm start` para volver a encenderla; la IP pública Standard se conserva). Después de la entrega se borra todo con `az group delete -n aquadata`.

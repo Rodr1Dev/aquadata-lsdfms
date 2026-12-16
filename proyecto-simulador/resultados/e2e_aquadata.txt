@@ -1,19 +1,19 @@
 ==============================================================================
  AquaData LSDFMS - PRUEBA E2E (calidad del agua del rio Rimac)
 ==============================================================================
- Fecha     : 2026-12-16 01:27:00
+ Fecha     : 2026-12-16 16:34:20
  Entorno   : Windows 11 amd64, Java 17.0.20.1, 16 nucleos logicos
  Host      : PcRodr1
- Escenario : 5 archivos x 16 MB; 8 hilos; servidor 8 clientes x 120 consultas
+ Escenario : 5 archivos x 16 MB; 16 hilos; servidor 8 clientes x 120 consultas
  Semilla   : 2026
- Carpeta   : C:\Users\rodri\Downloads\proyecto final\proyecto final\proyecto-simulador\datos_e2e
+ Carpeta   : C:\Users\rodri\Downloads\proyecto final\proyecto final\proyecto-simulador\datos
 ------------------------------------------------------------------------------
 
 PASO 1. GENERAR LA BITACORA DEL RIO RIMAC
   Archivos ................... 5 (ranura W = 248 bytes)
   Registros .................. 357,151
-  Tamano en disco ............ 84.5 MB (relleno de ranuras: 41.9 MB, 49.6 %)
-  Tiempo ..................... 211 ms
+  Tamano en disco ............ 84.5 MB (relleno de ranuras: 41.1 MB, 48.6 %)
+  Tiempo ..................... 213 ms
   [OK] catalogo = recorrido secuencial (357,151 registros)
   [OK] cada lote trae la ficha de las 12 estaciones (60 fichas)
   [OK] existe desperdicio por relleno de ranuras (registros de longitud variable)
@@ -28,8 +28,8 @@ PASO 2. ACCESO DIRECTO Y ENTRADAS INVALIDAS
   [OK] archivo truncado detectado al abrirlo
 
 PASO 3. INDEX() SERIAL Y PARALELO
-  Serial (1 hilo) ............ 293 ms
-  Paralelo ................... 84 ms con 8 hilos de datos (5 tramos) + 5 hilos funcionales -> speedup 3.49
+  Serial (1 hilo) ............ 336 ms
+  Paralelo ................... 65 ms con 16 hilos de datos (5 tramos) + 5 hilos funcionales -> speedup 5.17
   SHA-256 indice ............. 32b0cce50edaeb2032b5cb65ce6fdc0ddb0c30806f7cf4fc2aaf79622c7f51d6
   [OK] indice paralelo identico al serial
   [OK] 5 columnas de 357,151 entradas
@@ -51,7 +51,7 @@ PASO 5. ELIMINACION LOGICA (baja de RJ-03 y de las mediciones de Plomo)
   [OK] las consultas por indice omiten los eliminados (columna estacion=103)
 
 PASO 6. PACK() INTERRUMPIDO Y RECUPERACION
-    [jvm hija] PACK() con 8 hilos (con fallo simulado 'pre')
+    [jvm hija] PACK() con 16 hilos (con fallo simulado 'pre')
     [jvm hija] FALLO SIMULADO 'pre': fase A terminada, journal no escrito
   [OK] corte antes del journal: JVM terminada (codigo 3) con temporales huerfanos
     recuperar: Temporal huerfano eliminado: F001.dat.tmp (los originales siguen validos)
@@ -62,7 +62,7 @@ PASO 6. PACK() INTERRUMPIDO Y RECUPERACION
     recuperar: Indice vigente: 357151 entradas por columna
     recuperar: Catalogo: 5 archivos, 357,151 registros, 35,393 eliminados logicamente
   [OK] originales intactos: mismos activos y mismos eliminados
-    [jvm hija] PACK() con 8 hilos (con fallo simulado 'mid')
+    [jvm hija] PACK() con 16 hilos (con fallo simulado 'mid')
     [jvm hija] FALLO SIMULADO 'mid': F001.dat reemplazado, resto pendiente
   [OK] corte tras reemplazar F001: JVM terminada (codigo 3) con journal pendiente
     rechazo esperado: Hay un PACK interrumpido (pack.journal). Ejecute 'recuperar' primero.
@@ -77,7 +77,7 @@ PASO 6. PACK() INTERRUMPIDO Y RECUPERACION
     recuperar: Catalogo: 5 archivos, 321,758 registros, 0 eliminados logicamente
   Antes / despues ............ 357,151 -> 321,758 registros, 84.5 MB -> 76.1 MB
   [OK] roll-forward completo: 0 eliminados en disco
-  [OK] ningun registro activo se perdio ni cambio (huella 56bc5d1ba09a3d2a)
+  [OK] ningun registro activo se perdio ni cambio (huella f59ec54f5fc3cd59)
   [OK] espacio recuperado = ranuras eliminadas (8.4 MB)
   [OK] indice obsoleto retirado y catalogo coherente
 
@@ -94,23 +94,23 @@ PASO 7. REINDEXACION, VERIFICACION Y CONSULTAS
   [OK] tras PACK, el indice paralelo sigue identico al serial
 
 PASO 8. SERVIDOR DE CONSULTAS CONCURRENTES (despues de PACK)
-Servidor de consultas: 8 clientes x 120 consultas, 8 hilos servidores
+Servidor de consultas: 8 clientes x 120 consultas, 16 hilos servidores
   Solicitudes enviadas .......... 960
   Respuestas recibidas .......... 960
   Errores de verificacion ....... 0
-  Respuestas fuera de orden ..... 705 (los clientes no esperan orden)
+  Respuestas fuera de orden ..... 765 (los clientes no esperan orden)
   Consultas por id en rango ..... 438 (aciertos 383, 87.4 %)
   Consultas por ronda (fecha) ... 265 (18,340 referencias comprobadas)
-  Latencia del servidor ......... promedio 318 us (maximo 1,875 us)
-  Tiempo de ida y vuelta ........ promedio 5,113 us (maximo 8,277 us)
-  Tiempo total (servidor + verificacion) 864 ms
+  Latencia del servidor ......... promedio 643 us (maximo 4,629 us)
+  Tiempo de ida y vuelta ........ promedio 5,402 us (maximo 9,315 us)
+  Tiempo total (servidor + verificacion) 941 ms
   RESULTADO PARCIAL: CORRECTO
-  Tiempo de la corrida ....... 866 ms
+  Tiempo de la corrida ....... 943 ms
   [OK] respuestas verificadas contra los registros en disco
 
 EVIDENCIA
   SHA-256 indice.idx ......... b0155be53458f8fd021c5ac822550040c434f19edf4d136469b1337191bbc678
-  Huella contenido activo .... 56bc5d1ba09a3d2aa5e25854dfa00d80c0a8b450532faf9b55113fe52d6e67a3
+  Huella contenido activo .... f59ec54f5fc3cd5958829f4ebbb2bcfed3643201b3ecaa46e3551c854f198808
   Registros activos .......... 321,758
 ------------------------------------------------------------------------------
 RESULTADO: PASS (0 comprobaciones fallidas)

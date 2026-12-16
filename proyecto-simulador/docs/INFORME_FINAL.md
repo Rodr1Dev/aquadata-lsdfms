@@ -82,18 +82,18 @@ Benchmark sobre 1 059 MB (8 archivos, 4 478 931 registros), Windows 11, Ryzen 7 
 
 | Hilos | INDEX | Fase 1 | Fase 2 | Speedup INDEX | PACK (fase A) | Speedup PACK | Índice = serial |
 |---|---|---|---|---|---|---|---|
-| 1 | 1 803 ms | 1 272 ms | 530 ms | 1,00 | 1 248 ms | 1,00 | sí |
-| 2 | 1 116 ms | 804 ms | 312 ms | 1,62 | 862 ms | 1,45 | sí |
-| 4 | 797 ms | 495 ms | 302 ms | 2,26 | 583 ms | 2,14 | sí |
-| 8 | 707 ms | 382 ms | 325 ms | 2,55 | 454 ms | 2,75 | sí |
-| 16 | 739 ms | 347 ms | 391 ms | 2,44 | 461 ms | 2,71 | sí |
+| 1 | 2 137 ms | 1 352 ms | 784 ms | 1,00 | 1 637 ms | 1,00 | sí |
+| 2 | 1 265 ms | 860 ms | 405 ms | 1,69 | 1 097 ms | 1,49 | sí |
+| 4 | 938 ms | 496 ms | 442 ms | 2,28 | 711 ms | 2,30 | sí |
+| 8 | 832 ms | 370 ms | 462 ms | 2,57 | 553 ms | 2,96 | sí |
+| 16 | 924 ms | 379 ms | 545 ms | 2,31 | 943 ms | 1,74 | sí |
 
 Lectura de los números:
 
-- La fase 1 escala hasta 3,7× con 16 hilos: es trabajo de CPU (extraer claves y ordenar) sobre tramos independientes.
-- La fase 2 pasa de 530 ms a unos 300 ms y no mejora más: son cinco hilos como máximo (uno por índice) y su trabajo es sobre todo escribir 340 MB de índice, así que manda el ancho de banda del disco. Con 16 hilos empeora un poco porque compite con más actividad de E/S y de recolección de memoria.
-- PACK es casi pura E/S (leer 1 GB y escribir otro tanto); se estanca a partir de 8 hilos porque solo hay 8 archivos y porque el disco se satura.
-- Por la ley de Amdahl, con una parte que no escala (escrituras al disco, fusión limitada a cinco hilos) el speedup total queda en 2,5×; la eficiencia cae del 81 % con 2 hilos al 32 % con 8.
+- La fase 1 escala 3,7× con 8 hilos: es trabajo de CPU (extraer claves y ordenar) sobre tramos independientes. Con 16 ya no mejora, porque solo hay 24 tramos y la máquina tiene 8 núcleos físicos.
+- La fase 2 pasa de 784 ms a unos 400-450 ms y no mejora más: son cinco hilos como máximo (uno por índice) y su trabajo es sobre todo escribir y sincronizar 340 MB de índice, así que manda el ancho de banda del disco. Con 16 hilos empeora porque compite con más actividad de E/S y de recolección de memoria.
+- PACK es casi pura E/S (leer 1 GB y escribir otro tanto) con un hilo por archivo: llega a 2,96× con 8 hilos, uno por archivo. Con 16 hilos no hay más archivos que repartir y la corrida salió peor (943 ms), un resultado que varía entre ejecuciones porque depende del estado del SSD.
+- Por la ley de Amdahl, con una parte que no escala (escrituras al disco, fusión limitada a cinco hilos) el speedup total de INDEX queda en 2,6×; la eficiencia cae del 84 % con 2 hilos al 32 % con 8.
 
 ## 9. Despliegue en la nube
 
@@ -113,32 +113,33 @@ La suscripción de estudiante solo permite cinco regiones (westus, westus2, west
 
 Ejecutado en la VM con `deploy/desplegar.sh evidencia` (artefactos en `resultados/cloud/` con sus SHA-256):
 
-- generar 8 × 64 MB (2 236 710 registros, 529 MB) → INDEX (16 tramos, 5 hilos de índice) → purga de la estación RJ-03 (181 564 registros) → PACK con reindexación → verificación correcta (21 525 referencias);
+- generar 8 × 64 MB (2 236 710 registros, 529 MB) → INDEX (16 tramos, 5 hilos de índice) → purga de la estación RJ-03 (181 564 registros) → PACK con reindexación → verificación correcta (21 525 referencias) → benchmark 1, 2 y 4 hilos;
 - la E2E completa en la VM (5 × 64 MB, 4 hilos): **PASS**, incluidos los cortes de PACK en una JVM hija;
+- al terminar, el script regenera el repositorio completo (8 × 64 MB) y lo indexa, para que la interfaz no quede mostrando la estación purgada;
 - la interfaz servida desde Azure (capturas `06_cloud_inicio_azure.jpg` y `07_cloud_configuracion_azure.jpg`).
 
-Benchmark en la VM con los datos en memoria (`/dev/shm`, 8 × 64 MB, mejor de 3), que aísla el paralelismo de CPU del disco:
+El benchmark que se lanza desde la interfaz o la API en la VM trabaja sobre una copia del repositorio en memoria (`AQUADATA_BENCH_DIR=/dev/shm/aquadata-bench`, tmpfs). Así mide el paralelismo de CPU sin que el disco lo tape, y el repositorio principal queda intacto y disponible para consultas mientras corre. Resultado (`resultados/cloud/benchmark_cloud.csv`, 8 × 64 MB, mejor de 3):
 
-| Hilos | INDEX | Speedup | PACK | Speedup | Índice = serial |
-|---|---|---|---|---|---|
-| 1 | 917 ms | 1,00 | 386 ms | 1,00 | sí |
-| 2 | 462 ms | 1,98 | 218 ms | 1,77 | sí |
-| 4 | 437 ms | 2,10 | 189 ms | 2,04 | sí |
+| Hilos | INDEX | Fase 1 | Fase 2 | Speedup | PACK | Speedup | Índice = serial |
+|---|---|---|---|---|---|---|---|
+| 1 | 838 ms | 597 ms | 241 ms | 1,00 | 357 ms | 1,00 | sí |
+| 2 | 421 ms | 303 ms | 117 ms | 1,99 | 201 ms | 1,78 | sí |
+| 4 | 400 ms | 284 ms | 115 ms | 2,10 | 175 ms | 2,04 | sí |
 
-Con 2 hilos el speedup es casi ideal (99 % de eficiencia en INDEX). Pasar a 4 hilos apenas mejora porque la VM tiene solo 2 núcleos físicos: los otros 2 vCPU son hyperthreads que comparten unidades de ejecución.
+Con 2 hilos el speedup es casi ideal (99 % de eficiencia en INDEX). Pasar a 4 hilos apenas mejora porque la VM tiene solo 2 núcleos físicos: los otros 2 vCPU son hyperthreads que comparten unidades de ejecución. La interfaz muestra esta distinción ("4 hilos de CPU · 2 núcleos"), leída de `/proc/cpuinfo`.
 
-Con los datos en el disco de la VM (`resultados/cloud/benchmark_cloud.csv`), la fase 1 de INDEX también escala (610 → 308 → 278 ms). En cambio, la fase 2 y PACK dependen de la escritura: el disco Premium pequeño trabaja por ráfagas (unos 177 MB/s medidos con `dd`) y, cuando se acaban los créditos, baja mucho, así que esos tiempos varían de una corrida a otra. Es la misma conclusión que en local: la parte limitada por E/S no escala con más hilos.
+Como contraste, el mismo benchmark con los datos en el disco administrado de la VM (`resultados/cloud/benchmark_cloud_disco.csv`): la fase 1 de INDEX sigue escalando (644 → 493 → 470 ms), pero INDEX completo se queda en unos 2 s con cualquier número de hilos, porque la fase 2 termina sincronizando 157 MB de índice a un disco que escribe a unos 140 MB/s (medido con `dd ... conv=fdatasync`). PACK dio 16,8 s, 17,0 s y 3,2 s: el disco Premium P4 trabaja por créditos de ráfaga y su rendimiento cambia de una corrida a otra, así que esos tiempos miden el disco y no el algoritmo. Es la misma conclusión que en local: la parte limitada por E/S no escala con más hilos.
 
 ## 10. Verificación
 
 | Prueba | Resultado | Artefacto |
 |---|---|---|
 | E2E del motor (5 × 16 MB, 30 comprobaciones) | PASS | `resultados/e2e_aquadata.txt` |
-| E2E de la API web (31 comprobaciones) | PASS | `resultados/e2e_web.txt` |
+| E2E de la API web (33 comprobaciones) | PASS | `resultados/e2e_web.txt` |
 | E2E dentro del contenedor Linux | PASS | `resultados/contenedor/e2e_aquadata_contenedor.txt` |
 | E2E en la VM de Azure (5 × 64 MB, 4 hilos) | PASS | `resultados/cloud/e2e_aquadata_cloud.txt` |
 | INDEX, purga, PACK y verificación por la API en Azure | completados | `resultados/cloud/evidencia_cloud.txt` |
-| Benchmark en Azure (memoria y disco) | índice idéntico al serial | `resultados/cloud/benchmark_cloud_tmpfs.csv`, `benchmark_cloud.csv` |
+| Benchmark en Azure (copia en tmpfs y disco) | índice idéntico al serial | `resultados/cloud/benchmark_cloud.csv`, `benchmark_cloud_disco.csv` |
 | Benchmark 1..16 hilos con equivalencia SHA-256 | índice idéntico en todas las configuraciones | `resultados/benchmark.csv` |
 | Demo completa (8 × 64 MB) | completada | `resultados/demo_salida.txt` |
 

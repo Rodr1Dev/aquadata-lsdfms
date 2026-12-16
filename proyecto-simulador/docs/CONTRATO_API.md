@@ -43,7 +43,7 @@ La verificación automática de este contrato está en `PruebaWeb.java` (`java -
 | Ruta | Descripción |
 |---|---|
 | `GET /health` | `{ ok, aplicacion, hora }` |
-| `GET /api/estado` | `repositorio` (existe, archivos, registrosTotales, registrosActivos, eliminadosLogicos, tamanoDatos, bytesRelleno, bytesEliminados, anchoRanura, tamanoIndice, generacionDatos, indiceVigente, ultimaOperacion, actualizado, ruta), `entorno` (host, nucleos, java, so, arquitectura, memoria, despliegue) y `operacion` |
+| `GET /api/estado` | `repositorio` (existe, archivos, registrosTotales, registrosActivos, eliminadosLogicos, tamanoDatos, bytesRelleno, bytesEliminados, anchoRanura, tamanoIndice, generacionDatos, indiceVigente, ultimaOperacion, actualizado, ruta), `entorno` (host, nucleos, nucleosFisicos y cpu leídos de `/proc/cpuinfo` en Linux o `null`, java, so, arquitectura, memoria, despliegue) y `operacion` |
 | `GET /api/archivos` | por archivo: num, nombre, tamano, total, eliminados, activos, anchoRanura, bytesUtiles, bytesRelleno, bytesEliminados, generacion, idMin, idMax; y totales |
 | `GET /api/archivos/{n}/registros?desde=0&limite=20` | ranuras `[desde, desde+limite)` del archivo, incluidas las de registros eliminados; `siguiente` para paginar (`limite` 1..200) |
 | `GET /api/registro?archivo=K&pos=I` | acceso directo por posición: `formula` (`offset = 80 + (I - 1) x W = ...`) y `registro` |
@@ -53,10 +53,10 @@ La verificación automática de este contrato está en `PruebaWeb.java` (`java -
 | `GET /api/estaciones` | fichas reales de las estaciones (columna `parametro=0`) y su total de registros (columna `estacion`); sin índice, las 12 primeras ranuras de F001 por acceso directo |
 | `GET /api/operacion` | `{ activa, detalle }` de la operación en curso o la última |
 | `GET /api/historial?limite=50` | líneas de `resultados/historial.jsonl`, más recientes primero |
-| `GET /api/benchmark` | filas de `resultados/benchmark.csv` (incluye `indiceSha256` e `igualASerial`) |
+| `GET /api/benchmark` | filas de `resultados/benchmark.csv` (incluye `indiceSha256`, `igualASerial` y `almacenamiento`, el sistema de archivos donde corrió) |
 | `GET /api/e2e` | resultado y texto de `resultados/e2e_aquadata.txt` |
 | `GET /api/config` | directorios, host, puerto, hilos, topología, operacionesProtegidas, entorno, W, ranurasPorTarea, catálogos |
-| `GET /api/monitoreo` | CPU del sistema y del proceso, heap, memoria del sistema, disco, carga (o `null` si el SO no la publica), hilos de AquaData vivos con su estado, últimas operaciones |
+| `GET /api/monitoreo` | CPU del sistema y del proceso, heap, memoria del sistema, disco, carga (o `null` si el SO no la publica), hilos de AquaData vivos con su estado, últimas operaciones y `historialCpu` (muestras cada 2 s de los últimos 6 minutos, tomadas por el servidor) |
 | `GET /api/artefactos` | archivos de `resultados/`; cada uno se descarga en `GET /resultados/{nombre}` |
 
 ### 4.1 `GET /api/consultas`
@@ -67,7 +67,7 @@ Parámetros: `campo` (obligatorio); `clave` (salvo `fecha`); `desde`/`hasta` par
 {
   "consulta": { "campo": "estacion", "clave": 110, "desde": null, "hasta": null, "limite": 10, "saltar": 0 },
   "total": 12459, "mostrados": 10, "truncado": true, "siguiente": 10,
-  "lecturasIndice": 71, "log2Entradas": 17.1, "ms": 3, "omitidosEliminados": 0,
+  "lecturasIndice": 71, "sondeosBusqueda": 36, "log2Entradas": 17.1, "ms": 3, "omitidosEliminados": 0,
   "indice": { "entradas": 143199, "columna": "estacion" },
   "resultados": [ ]
 }
@@ -86,7 +86,7 @@ Parámetros: `campo` (obligatorio); `clave` (salvo `fecha`); `desde`/`hasta` par
 | `purgar` | `criterio` (`parametro`, `estacion`, `nivel`, `antes`), `valor`, `hilos` | `confirmar: true` |
 | `eliminar` | `id` | `confirmar: true` |
 | `generar` | `archivos`, `mb`, `semilla`, `hilos` (se valida el espacio libre) | `confirmar: true` |
-| `benchmark` | `hilos` (`"1,2,4,8"` o arreglo), `repeticiones` | `confirmar: true` |
+| `benchmark` | `hilos` (`"1,2,4,8"` o arreglo), `repeticiones`; con `AQUADATA_BENCH_DIR` definido mide sobre una copia en esa carpeta y no bloquea las consultas | `confirmar: true` |
 | `e2e` | `archivos`, `mb`, `hilos` (usa una carpeta aparte `<datos>_e2e`) | no |
 
 Respuesta 202 `{ id, tipo, estado: "EJECUTANDO" }`; 409 si ya hay una operación en curso. La operación corre en un hilo propio; `GET /api/operacion` devuelve etapa, tareas hechas/total de la etapa (avisadas por `PoolHilos`), duración, resumen, métricas, error y las últimas 300 líneas reales del log (cada una con el nombre del hilo que la emitió).

@@ -1,7 +1,7 @@
 ==============================================================================
  AquaData LSDFMS - PRUEBA E2E (calidad del agua del rio Rimac)
 ==============================================================================
- Fecha     : 2026-12-16 18:41:19
+ Fecha     : 2026-12-16 23:40:18
  Entorno   : Linux amd64, Java 17.0.21.1, 4 nucleos logicos
  Host      : aquadata-vm
  Escenario : 5 archivos x 64 MB; 4 hilos; servidor 8 clientes x 120 consultas
@@ -12,8 +12,8 @@
 PASO 1. GENERAR LA BITACORA DEL RIO RIMAC
   Archivos ................... 5 (ranura W = 248 bytes)
   Registros .................. 1,407,612
-  Tamano en disco ............ 332.9 MB (relleno de ranuras: 167.7 MB, 50.4 %)
-  Tiempo ..................... 5,795 ms
+  Tamano en disco ............ 332.9 MB (relleno de ranuras: 164.3 MB, 49.4 %)
+  Tiempo ..................... 2,718 ms
   [OK] catalogo = recorrido secuencial (1,407,612 registros)
   [OK] cada lote trae la ficha de las 12 estaciones (60 fichas)
   [OK] existe desperdicio por relleno de ranuras (registros de longitud variable)
@@ -28,8 +28,8 @@ PASO 2. ACCESO DIRECTO Y ENTRADAS INVALIDAS
   [OK] archivo truncado detectado al abrirlo
 
 PASO 3. INDEX() SERIAL Y PARALELO
-  Serial (1 hilo) ............ 1,356 ms
-  Paralelo ................... 1,233 ms con 4 hilos de datos (10 tramos) + 5 hilos funcionales -> speedup 1.10
+  Serial (1 hilo) ............ 1,355 ms
+  Paralelo ................... 1,232 ms con 4 hilos de datos (10 tramos) + 5 hilos funcionales -> speedup 1.10
   SHA-256 indice ............. e989ea7036b1a8b931e9299e4d3ab05fbb2e0fd22a8cf49db6e489548d72310f
   [OK] indice paralelo identico al serial
   [OK] 5 columnas de 1,407,612 entradas
@@ -77,12 +77,12 @@ PASO 6. PACK() INTERRUMPIDO Y RECUPERACION
     recuperar: Catalogo: 5 archivos, 1,266,705 registros, 0 eliminados logicamente
   Antes / despues ............ 1,407,612 -> 1,266,705 registros, 332.9 MB -> 299.6 MB
   [OK] roll-forward completo: 0 eliminados en disco
-  [OK] ningun registro activo se perdio ni cambio (huella d41be772791fbc75)
+  [OK] ningun registro activo se perdio ni cambio (huella 67b7594b26c20bcd)
   [OK] espacio recuperado = ranuras eliminadas (33.3 MB)
   [OK] indice obsoleto retirado y catalogo coherente
 
 PASO 7. REINDEXACION, VERIFICACION Y CONSULTAS
-  Reindexacion ............... 1,266,705 registros en 7,691 ms
+  Reindexacion ............... 1,266,705 registros en 1,145 ms
   [OK] conteos por estacion (12), parametro (12), cuenca (3) y rango de 6 h (1,558) = recorrido secuencial
     Catalogo <-> cabeceras: OK
     Columna id       : 1,266,705 entradas vs 1,266,705 activos -> OK; 200 entradas indice->datos, 0 errores
@@ -98,19 +98,19 @@ Servidor de consultas: 8 clientes x 120 consultas, 4 hilos servidores
   Solicitudes enviadas .......... 960
   Respuestas recibidas .......... 960
   Errores de verificacion ....... 0
-  Respuestas fuera de orden ..... 528 (los clientes no esperan orden)
+  Respuestas fuera de orden ..... 585 (los clientes no esperan orden)
   Consultas por id en rango ..... 438 (aciertos 396, 90.4 %)
   Consultas por ronda (fecha) ... 265 (18,764 referencias comprobadas)
-  Latencia del servidor ......... promedio 70 us (maximo 6,304 us)
-  Tiempo de ida y vuelta ........ promedio 2,333 us (maximo 9,069 us)
-  Tiempo total (servidor + verificacion) 264 ms
+  Latencia del servidor ......... promedio 74 us (maximo 4,038 us)
+  Tiempo de ida y vuelta ........ promedio 2,397 us (maximo 7,475 us)
+  Tiempo total (servidor + verificacion) 245 ms
   RESULTADO PARCIAL: CORRECTO
-  Tiempo de la corrida ....... 266 ms
+  Tiempo de la corrida ....... 247 ms
   [OK] respuestas verificadas contra los registros en disco
 
 EVIDENCIA
   SHA-256 indice.idx ......... 331f5d9bbd7acd78b8a58ab33f99a4cf3b2baa3f1b9ee47009d42989123f98e8
-  Huella contenido activo .... d41be772791fbc758568962c9618fe544811497baa99334ff5748e3d6483ad50
+  Huella contenido activo .... 67b7594b26c20bcd4d4148ced5790e04c26db343338a6aaa3ac4c86aef3fab9b
   Registros activos .......... 1,266,705
 ------------------------------------------------------------------------------
 RESULTADO: PASS (0 comprobaciones fallidas)
