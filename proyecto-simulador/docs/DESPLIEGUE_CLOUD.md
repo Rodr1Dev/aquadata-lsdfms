@@ -44,6 +44,16 @@ AQUADATA_ENTORNO="<proveedor>, <region>, <vCPU> vCPU" deploy/desplegar.sh instal
 
 El script compila con `--release 17`, instala `openjdk-17-jre-headless` si falta, crea el usuario de sistema `aquadata`, copia `out/` y `web/` a `/opt/aquadata`, crea `/etc/aquadata.env` (genera un token aleatorio si no se pasa `AQUADATA_TOKEN`), instala `deploy/aquadata.service`, abre el puerto en `ufw` si está activo y espera a que `/health` responda.
 
+### Modo compartido
+
+Si la VM ya atiende otros servicios, `AQUADATA_MODO=compartido` hace que AquaData no compita con ellos: escucha solo en 127.0.0.1 (se usa por túnel SSH y no se abre ningún puerto), limita el heap a 384 MB, añade un drop-in de systemd con `MemoryMax=640M`, `CPUQuota=50%`, `Nice=15` e `IOSchedulingClass=idle`, y la evidencia usa datos pequeños (4 × 64 MB por la API, 4 × 16 MB en la E2E, con prioridad baja). El costo es que con pocos núcleos el speedup apenas se nota.
+
+### Análisis de la VM del equipo (16/12/2026, solo lectura)
+
+`dulanto-pos` (DigitalOcean, Ubuntu 24.04): **1 vCPU** a 2,0 GHz, 2 GB de RAM (unos 1,3 GB disponibles) más 2 GB de swap, 43 GB libres de 48 GB, carga 0,02. Ya ejecuta un servicio en el puerto 3000, PostgreSQL 16, PostgREST, Caddy (80/443), fail2ban y respaldos; el firewall solo abre 22, 80 y 443; no tiene Java ni Docker.
+
+Conclusión: con la configuración dedicada, la JVM podría reservar hasta ~1,4 GB y presionar la memoria de PostgreSQL y del servicio principal, y INDEX/PACK ocuparían el único núcleo. Además, con 1 vCPU no se puede mostrar speedup. Para la evidencia de paralelismo en la nube conviene una VM dedicada temporal (por ejemplo 4 vCPU / 8 GB, eliminada al terminar); si se usa esta VM, solo en modo compartido.
+
 ## Opción 2: contenedor Docker
 
 ```bash
@@ -81,4 +91,4 @@ Genera en `resultados/cloud/`:
 |---|---|
 | Imagen Docker construida y E2E dentro del contenedor | hecho (PASS) |
 | Script de instalación y evidencia | listo; sintaxis y validaciones probadas; `deploy/operacion.sh` probado contra el contenedor (generar, index, purgar, pack, verificar y el rechazo de un PACK sin confirmación) |
-| Instalación en la VM cloud y `evidencia` | pendiente de autorización del equipo para usar el servidor |
+| Instalación en la VM cloud y `evidencia` | pendiente: el equipo debe elegir entre una VM dedicada temporal o la VM actual en modo compartido |

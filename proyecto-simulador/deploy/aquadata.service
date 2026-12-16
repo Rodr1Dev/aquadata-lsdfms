@@ -8,7 +8,8 @@ Type=simple
 User=aquadata
 WorkingDirectory=/opt/aquadata
 EnvironmentFile=/etc/aquadata.env
-ExecStart=/usr/bin/java -XX:MaxRAMPercentage=70 -cp /opt/aquadata/out lsdfms.Main servidor-web --web /opt/aquadata/web
+# AQUADATA_JAVA_OPTS viene de /etc/aquadata.env (en modo compartido limita el heap).
+ExecStart=/usr/bin/java $AQUADATA_JAVA_OPTS -cp /opt/aquadata/out lsdfms.Main servidor-web --web /opt/aquadata/web
 Restart=on-failure
 RestartSec=5
 # Al arrancar, el servidor ejecuta Recuperador: completa un PACK interrumpido o borra temporales huerfanos.

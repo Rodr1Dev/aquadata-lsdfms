@@ -10,6 +10,10 @@
 #   AQUADATA_ENTORNO  texto que la interfaz muestra como entorno (p. ej. "DigitalOcean, NYC3, 2 vCPU")
 #   AQUADATA_PORT     puerto publico (8080 por defecto)
 #   E2E_ARCHIVOS / E2E_MB   tamano de la E2E remota (5 x 64 MB por defecto)
+#   AQUADATA_MODO     dedicado (por defecto) o compartido. En compartido, para una VM que
+#                     ya atiende otros servicios: escucha solo en 127.0.0.1 (acceso por tunel
+#                     SSH), no abre puertos, heap de 384 MB, MemoryMax=640M, CPUQuota=50 %,
+#                     prioridad baja de CPU y disco, y datos de evidencia pequenos.
 #
 # Se ejecuta desde la carpeta proyecto-simulador (Git Bash en Windows, o Linux/macOS).
 # El token nunca va en la linea de comandos ni por HTTP: viaja por la entrada estandar
@@ -21,8 +25,13 @@ DESTINO="${2:-}"
 CLAVE="${3:-}"
 PUERTO="${AQUADATA_PORT:-8080}"
 ENTORNO="${AQUADATA_ENTORNO:-VM cloud}"
+MODO="${AQUADATA_MODO:-dedicado}"
+if [[ "$MODO" != "dedicado" && "$MODO" != "compartido" ]]; then
+  echo "AQUADATA_MODO debe ser dedicado o compartido"
+  exit 1
+fi
 if [[ -z "$ACCION" || -z "$DESTINO" ]]; then
-  sed -n '4,13p' "$0"
+  sed -n '4,17p' "$0"
   exit 1
 fi
 PROHIBIDOS='["\\$`]'
@@ -61,24 +70,35 @@ EOF
 
   echo "== Configurando el servicio =="
   {
-    printf 'TOKEN_DADO=%q\nENTORNO=%q\nPUERTO=%q\n' "${AQUADATA_TOKEN:-}" "$ENTORNO" "$PUERTO"
+    printf 'TOKEN_DADO=%q\nENTORNO=%q\nPUERTO=%q\nMODO=%q\n' "${AQUADATA_TOKEN:-}" "$ENTORNO" "$PUERTO" "$MODO"
     cat <<'EOF'
 set -euo pipefail
 if [[ ! -f /etc/aquadata.env ]]; then
   TOKEN="${TOKEN_DADO:-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')}"
+  if [[ "$MODO" == "compartido" ]]; then ESCUCHA=127.0.0.1; OPCIONES="-Xmx384m"; else ESCUCHA=0.0.0.0; OPCIONES="-XX:MaxRAMPercentage=70"; fi
   (
     umask 077
     printf 'AQUADATA_DIR=/var/lib/aquadata/datos\nAQUADATA_RESULTADOS=/var/lib/aquadata/resultados\n' > /etc/aquadata.env
-    printf 'AQUADATA_HOST=0.0.0.0\nAQUADATA_PORT=%s\nAQUADATA_ENTORNO="%s"\nAQUADATA_TOKEN=%s\n' \
-      "$PUERTO" "$ENTORNO" "$TOKEN" >> /etc/aquadata.env
+    printf 'AQUADATA_HOST=%s\nAQUADATA_PORT=%s\nAQUADATA_ENTORNO="%s"\nAQUADATA_TOKEN=%s\nAQUADATA_JAVA_OPTS=%s\n' \
+      "$ESCUCHA" "$PUERTO" "$ENTORNO" "$TOKEN" "$OPCIONES" >> /etc/aquadata.env
   )
   echo "Token de operaciones guardado en /etc/aquadata.env (sudo cat /etc/aquadata.env)"
 fi
 cp /opt/aquadata/deploy/aquadata.service /etc/systemd/system/aquadata.service
+mkdir -p /etc/systemd/system/aquadata.service.d
+if [[ "$MODO" == "compartido" ]]; then
+  # Los servicios que ya corren en la VM tienen prioridad sobre AquaData.
+  printf '[Service]\nMemoryMax=640M\nCPUQuota=50%%\nNice=15\nIOSchedulingClass=idle\n' \
+    > /etc/systemd/system/aquadata.service.d/limites.conf
+else
+  rm -f /etc/systemd/system/aquadata.service.d/limites.conf
+fi
 systemctl daemon-reload
 systemctl enable aquadata >/dev/null
 systemctl restart aquadata
-if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then ufw allow "$PUERTO/tcp" >/dev/null; fi
+if [[ "$MODO" == "dedicado" ]] && command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
+  ufw allow "$PUERTO/tcp" >/dev/null
+fi
 for _ in $(seq 1 30); do
   if curl -fsS "http://127.0.0.1:$PUERTO/health" >/dev/null 2>&1; then echo "Servicio activo"; exit 0; fi
   sleep 1
@@ -87,7 +107,20 @@ journalctl -u aquadata -n 40 --no-pager
 exit 1
 EOF
   } | remoto 'sudo bash -s'
-  echo "Interfaz: http://$HOST:$PUERTO"
+  if [[ "$MODO" == "compartido" ]]; then
+    echo "Interfaz por tunel: ssh -L $PUERTO:127.0.0.1:$PUERTO $DESTINO  y abrir http://127.0.0.1:$PUERTO"
+  else
+    echo "Interfaz: http://$HOST:$PUERTO"
+  fi
+}
+
+# Lectura del servicio: desde esta maquina en modo dedicado; dentro de la VM en modo compartido.
+leer() {
+  if [[ "$MODO" == "compartido" ]]; then
+    remoto "curl -fsS http://127.0.0.1:$PUERTO$1"
+  else
+    curl -fsS "http://$HOST:$PUERTO$1"
+  fi
 }
 
 operacion() {
@@ -108,23 +141,33 @@ evidencia() {
     echo "proveedor/region (metadata de la VM, si el proveedor la expone):"
     remoto 'curl -fsS -m 2 http://169.254.169.254/metadata/v1/region 2>/dev/null && echo || echo "  no disponible"'
     echo
-    echo "== Servicio visto desde esta maquina (sin token, solo lectura) =="
-    curl -fsS "http://$HOST:$PUERTO/health"; echo
-    curl -fsS "http://$HOST:$PUERTO/api/config" | sed -E 's/.*"entorno":(\{[^}]*\}).*/entorno: \1/'
+    echo "== Servicio (modo $MODO; sin token, solo lectura) =="
+    leer /health; echo
+    leer /api/config | sed -E 's/.*"entorno":(\{[^}]*\}).*/entorno: \1/'
     echo
     echo "== Operaciones ejecutadas en el servidor =="
-    operacion '{"tipo":"generar","archivos":8,"mb":64,"confirmar":true}'
+    if [[ "$MODO" == "compartido" ]]; then
+      operacion '{"tipo":"generar","archivos":4,"mb":64,"confirmar":true}'
+    else
+      operacion '{"tipo":"generar","archivos":8,"mb":64,"confirmar":true}'
+    fi
     operacion '{"tipo":"index"}'
     operacion '{"tipo":"purgar","criterio":"estacion","valor":103,"confirmar":true}'
     operacion '{"tipo":"pack","confirmar":true}'
     operacion '{"tipo":"verificar","paso":500}'
-    curl -fsS "http://$HOST:$PUERTO/api/estado" | sed -E 's/.*"repositorio":(\{[^}]*\}).*/repositorio: \1/'
+    leer /api/estado | sed -E 's/.*"repositorio":(\{[^}]*\}).*/repositorio: \1/'
     echo
   } | tee "$informe"
 
   echo "== E2E completa en el servidor ==" | tee -a "$informe"
-  remoto "cd /opt/aquadata && sudo -u aquadata java -cp out lsdfms.Main e2e --dir /var/lib/aquadata/datos_e2e \
-    --archivos ${E2E_ARCHIVOS:-5} --mb ${E2E_MB:-64} --salida /var/lib/aquadata/resultados/e2e_aquadata.txt > /dev/null; \
+  local java_opts="" archivos="${E2E_ARCHIVOS:-5}" mb="${E2E_MB:-64}"
+  if [[ "$MODO" == "compartido" ]]; then
+    java_opts="-Xmx384m"
+    archivos="${E2E_ARCHIVOS:-4}"
+    mb="${E2E_MB:-16}"
+  fi
+  remoto "cd /opt/aquadata && sudo -u aquadata nice -n 15 ionice -c3 java $java_opts -cp out lsdfms.Main e2e --dir /var/lib/aquadata/datos_e2e \
+    --archivos $archivos --mb $mb --hilos 2 --salida /var/lib/aquadata/resultados/e2e_aquadata.txt > /dev/null; \
     echo \"codigo de salida: \$?\"" | tee -a "$informe"
   remoto 'sudo cat /var/lib/aquadata/resultados/e2e_aquadata.txt' > "$salida/e2e_aquadata_cloud.txt"
   remoto 'sudo cat /var/lib/aquadata/resultados/historial.jsonl' > "$salida/historial_cloud.jsonl"
