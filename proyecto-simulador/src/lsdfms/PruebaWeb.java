@@ -26,6 +26,11 @@ import java.util.Map;
 final class PruebaWeb {
     private PruebaWeb() {}
 
+    static {
+        // Permite fijar la cabecera Host para simular un ataque de DNS rebinding.
+        System.setProperty("jdk.httpclient.allowRestrictedHeaders", "host");
+    }
+
     private static final HttpClient CLIENTE = HttpClient.newHttpClient();
     private static StringBuilder out;
     private static int fallos;
@@ -95,6 +100,10 @@ final class PruebaWeb {
         comprobar(enviar(generar + ",\"confirmar\":true}", "application/json",
                 "http://otro-sitio.example").statusCode() == 403,
                 "Origin ajeno -> 403");
+        String puerto = base.substring(base.lastIndexOf(':') + 1);
+        HttpResponse<String> rebinding = CLIENTE.send(HttpRequest.newBuilder(URI.create(base + "/api/estado"))
+                .header("Host", "atacante.example:" + puerto).build(), HttpResponse.BodyHandlers.ofString());
+        comprobar(rebinding.statusCode() == 421, "Host ajeno (DNS rebinding) -> 421");
         HttpResponse<String> r = post(generar + ",\"confirmar\":true}");
         comprobar(r.statusCode() == 202, "generar aceptado (202)");
         HttpResponse<String> doble = post("{\"tipo\":\"recuperar\"}");

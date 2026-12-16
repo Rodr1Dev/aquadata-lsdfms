@@ -45,6 +45,7 @@ final class ServidorWeb {
     private final String host, token, entorno;
     private final int puerto;
     private final Operaciones ops;
+    private volatile int puertoReal;
 
     /** Error con codigo HTTP y cuerpo JSON. */
     static final class ErrorHttp extends RuntimeException {
@@ -101,6 +102,7 @@ final class ServidorWeb {
             t.setDaemon(true);
             return t;
         }));
+        s.puertoReal = http.getAddress().getPort();
         http.createContext("/", s::manejar);
         http.start();
         Consola.log("AquaData LSDFMS escuchando en http://%s:%d  (datos: %s, resultados: %s, interfaz: %s%s)", s.host,
@@ -113,6 +115,7 @@ final class ServidorWeb {
 
     private void manejar(HttpExchange ex) {
         try {
+            exigirHostLocal(ex);
             String ruta = ex.getRequestURI().getPath();
             String metodo = ex.getRequestMethod();
             if (ruta.equals("/health")) {
@@ -612,6 +615,23 @@ final class ServidorWeb {
 
     // ------------------------------------------------------------------ operaciones
 
+    /**
+     * Sin token el servidor solo escucha en loopback; aun asi un dominio ajeno
+     * que resuelva a 127.0.0.1 (DNS rebinding) podria hablarle desde el
+     * navegador. Por eso, en ese modo, Host debe ser exactamente una direccion
+     * local con el puerto del servidor.
+     */
+    private void exigirHostLocal(HttpExchange ex) {
+        if (token != null) return;
+        String h = ex.getRequestHeaders().getFirst("Host");
+        if (h == null || !hostLocalPermitido(h)) throw new ErrorHttp(421, "Host no permitido: " + h);
+    }
+
+    private boolean hostLocalPermitido(String h) {
+        int p = puertoReal;
+        return h.equals("127.0.0.1:" + p) || h.equals("localhost:" + p) || h.equals("[::1]:" + p);
+    }
+
     private static boolean esLoopback(String host) {
         return host.equals("127.0.0.1") || host.equals("localhost") || host.equals("::1");
     }
@@ -628,9 +648,11 @@ final class ServidorWeb {
             throw new ErrorHttp(415, "Las operaciones requieren Content-Type: application/json");
         }
         String origen = ex.getRequestHeaders().getFirst("Origin");
-        String hostCabecera = ex.getRequestHeaders().getFirst("Host");
-        if (origen != null && (hostCabecera == null || !origen.replaceFirst("^https?://", "").equals(hostCabecera))) {
-            throw new ErrorHttp(403, "Origen no permitido: " + origen);
+        if (origen != null) {
+            String hostOrigen = origen.replaceFirst("^https?://", "");
+            boolean valido = token == null ? hostLocalPermitido(hostOrigen)
+                    : hostOrigen.equals(ex.getRequestHeaders().getFirst("Host"));
+            if (!valido) throw new ErrorHttp(403, "Origen no permitido: " + origen);
         }
         if (token != null) {
             String enviado = ex.getRequestHeaders().getFirst("X-AquaData-Token");
