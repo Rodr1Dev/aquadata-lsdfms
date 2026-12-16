@@ -1,0 +1,88 @@
+==============================================================================
+ AquaData LSDFMS - PRUEBA E2E COMPLETA (INDEX, PACK recuperable, 5 indices)
+==============================================================================
+ Fecha     : 2026-12-16 13:50:39
+ Escenario : 5 archivos x 16 MB; INDEX 1 vs 8 hilos; 8 clientes x 120 consultas; semilla 2026
+ Carpeta   : C:\Users\sebas\Desktop\ciclo 8\programacion concurrente\proyecto final\proyecto-simulador\datos_e2e
+ Casos     : equivalencia serial/paralelo; consultas por id, estacion, parametro, fecha y cuenca;
+             purga logica de parametro Plomo; fallo PACK pre-commit y mid-commit con recuperacion;
+             indice obsoleto rechazado; servidor concurrente; catalogo corrupto; verificacion final.
+------------------------------------------------------------------------------
+PASO 1. GENERAR DATOS DEL CASO REAL (AquaData - calidad de agua Rimac)
+  Archivos .................. 5
+  Registros ................. 683,845
+  Tamano en disco ........... 80.0 MB
+  Tiempo .................... 475 ms
+  [OK] repositorio generado en C:\Users\sebas\Desktop\ciclo 8\programacion concurrente\proyecto final\proyecto-simulador\datos_e2e
+
+PASO 2. INDEX() SERIAL (1 hilo) vs PARALELO (8 hilos)
+  Registros indexados ....... 683,845
+  Indices construidos ....... 5 (id, estacion, parametro, fecha, cuenca)
+  Tiempo serial ............. 980 ms (fase 1: 607 ms, fase 2: 307 ms)
+  Tiempo paralelo ........... 675 ms (fase 1: 307 ms, fase 2: 281 ms; segmentos: 10)
+  Speedup (serial/paralelo) . 1.45x
+  Huella logica 5 indices ... id=683,845:c448eab4a6835dcd:efdbd4ef8a06a8f9;estacion=683,845:176552719ecad92b:131d6f711d048a41;parametro=683,845:cfbd1f5dc2573614:d23183f8aa593be1;fecha=683,845:8847bf2eaee8a1f7:19b6abe9439ad877;cuenca=683,845:7e19e065c2b738ec:b23da2b3ac772e87
+  Equivalencia serial/par .. IDENTICA
+  [OK] indices paralelos equivalentes y completos
+
+PASO 3. CONSULTAS DE ACCESO DIRECTO POR LOS 5 INDICES
+  Registro de muestra ....... id=10000000001 estacion=101 (RJ-01 Chicla) parametro=0 cuenca=1
+  Indice id ................. ubicacion exacta en 18 lectura(s) de indice -> OK
+  Indice estacion ........... contiene el registro, total=42,862 -> OK
+  Indice parametro .......... contiene el registro, total=12 -> OK
+  Indice fecha (rango +-2d) . 20 resultados, todos dentro del rango; rango futuro vacio -> OK
+  Indice cuenca ............. contiene el registro, total=218,063 -> OK
+  [OK] los 5 indices responden con referencias validas
+
+PASO 4. ELIMINACION LOGICA MASIVA (purgar parametro=7 Plomo)
+  Criterio .................. parametro=7 (Plomo (Pb))
+  Registros marcados ........ 65,584 en 5 archivo(s) (7.7 MB) en 127 ms
+  Registros activos ......... 683,845 -> 618,261
+  Tamano en disco ........... 80.0 MB (sin cambios: sigue en disco hasta PACK)
+  Registro marcado legible .. si, marca=ELIMINADO
+  [OK] borrado logico consistente, pendiente de compactar
+
+PASO 5. PACK() CON FALLO SIMULADO ANTES DEL PUNTO DE CONFIRMACION
+  Excepcion controlada ...... Fallo simulado de PACK antes del punto de confirmacion: los originales no se modificaron; los temporales .tmp quedaron huerfanos (ejecute 'recuperar').
+  Recuperacion .............. 5 temporal(es) eliminado(s)
+  Originales e indices ...... generaciones sin cambios, indices validos, sin temporales
+  [OK] fallo pre-commit recuperado sin perdida ni cambios
+
+PASO 6. PACK() CON FALLO SIMULADO A MITAD DEL COMMIT + RECUPERACION
+  Excepcion controlada ...... Fallo simulado de PACK despues de reemplazar F001.dat: journal y temporales restantes presentes; ejecute 'recuperar'.
+  Journal presente tras el fallo ..... si
+  Indice obsoleto rechazado .......... si (generacion no coincide)
+  Recuperacion ....................... journal de PACK completado (5 archivo(s)); indices reconstruidos (554 ms)
+  Generaciones ....................... todas +1 -> OK
+  Registros activos preservados ...... 618,261 (suma ids=18,401,172,291,504,346, xor=49,999,997,362) -> IDENTICOS
+  Eliminados fisicamente ............. total fisico 683,845 -> 618,261; tamano 80.0 MB -> 72.3 MB
+  Reindexacion ....................... 5 indices con 618,261 entradas cada uno -> OK
+  [OK] PACK recuperable: roll-forward + reindexacion sin perder activos
+
+PASO 7. SERVIDOR DE CONSULTAS CONCURRENTES (5 campos, despues de PACK)
+Servidor de consultas: 8 clientes x 120 consultas, 8 hilos servidores
+  Solicitudes enviadas .......... 960
+  Respuestas recibidas .......... 960
+  Errores de verificacion ....... 0
+  Respuestas fuera de orden ..... 688 (los clientes no esperan orden)
+  Consultas por campo ........... id=242 estacion=246 parametro=166 fecha=143 cuenca=163
+  Claves presentes / ausentes ... 768 / 192
+  Referencias verificadas ........ 14,646 (lectura directa del disco)
+  Latencia del servidor ......... promedio 893 us (maximo 29,100 us)
+  Tiempo de ida y vuelta ........ promedio 17,881 us (maximo 70,351 us)
+  Tiempo total (servidor + verificacion) 2,110 ms
+  RESULTADO PARCIAL: CORRECTO
+  Tiempo de la corrida ....... 2,114 ms
+  [OK] respuestas verificadas contra los registros en disco
+
+PASO 8. RECUPERACION DE CATALOGO Y VERIFICACION FINAL DE CONSISTENCIA
+  metadata.cat corrupto ...... reconstruido desde cabeceras fisicas -> OK (archivos=5, indices=5)
+  Consulta posterior a PACK .. id=10000000001 resuelta por indice y verificada contra disco -> OK
+  [OK] catalogo reconstruido y datos <-> 5 indices consistentes
+
+------------------------------------------------------------------------------
+RESULTADO: PASS
+  Artefacto ....... C:\Users\sebas\Desktop\ciclo 8\programacion concurrente\proyecto final\proyecto-simulador\resultados\e2e_aquadata.txt
+  Repetible con ... java -cp out lsdfms.Main e2e
+  Codigo de salida . 0
+==============================================================================

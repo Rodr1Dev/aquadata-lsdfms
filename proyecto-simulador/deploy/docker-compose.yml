@@ -1,0 +1,20 @@
+services:
+  aquadata:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: aquadata-lsdfms:2.0
+    ports:
+      - "8080:8080"
+    environment:
+      AQUADATA_DIR: /app/datos
+      AQUADATA_RESULTADOS: /app/resultados
+      AQUADATA_PUERTO: "8080"
+    volumes:
+      - aquadata_datos:/app/datos
+      - aquadata_resultados:/app/resultados
+    restart: unless-stopped
+
+volumes:
+  aquadata_datos:
+  aquadata_resultados:

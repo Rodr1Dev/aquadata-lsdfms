@@ -52,9 +52,9 @@ Compilación:
 javac -encoding UTF-8 -d out src\lsdfms\*.java   -> OK
 ```
 
-E2E previo (`resultados/servidor_e2e.txt`, 5×16 MB, 8 clientes × 120 consultas, 16 hilos): **PASS**.
+E2E previo (`resultados/legacy_v1/servidor_e2e.txt`, 5×16 MB, 8 clientes × 120 consultas, 16 hilos): **PASS**.
 
-E2E ejecutado en esta auditoría (`resultados/baseline_e2e_inicial.txt`, 5 archivos × 16 MB, 8 clientes × 120 consultas, 16 hilos):
+E2E ejecutado en esta auditoría (`resultados/legacy_v1/baseline_e2e_inicial.txt`, 5 archivos × 16 MB, 8 clientes × 120 consultas, 16 hilos):
 
 ```text
 PASO 1. GENERAR DATOS DEL CASO REAL: 5 archivos, 1,676,269 registros, 80.5 MB

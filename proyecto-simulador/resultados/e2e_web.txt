@@ -1,0 +1,86 @@
+==============================================================================
+ AquaData LSDFMS - PRUEBA E2E DE LA INTERFAZ WEB (backend real + Chrome headless)
+==============================================================================
+ Fecha        : 2026-12-16T18:50:15.900Z
+ Proyecto     : C:\Users\sebas\Desktop\ciclo 8\programacion concurrente\proyecto final\proyecto-simulador
+ Datos        : C:\Users\sebas\Desktop\ciclo 8\programacion concurrente\proyecto final\proyecto-simulador\datos_web_e2e
+ Backend      : http://127.0.0.1:8123  (puerto 8123)
+ Navegador    : C:\Program Files\Google\Chrome\Application\chrome.exe
+ Node         : v24.15.0
+ Escenario    : repositorio nuevo -> generar (UI) -> INDEX -> consultas -> archivos ->
+                purgar -> PACK -> verificar -> monitoreo -> benchmark -> reportes -> configuracion.
+------------------------------------------------------------------------------
+PASO 0. CARGA INICIAL Y REPOSITORIO VACIO
+  [OK] backend inicia sin repositorio
+  [OK] vista Inicio muestra estado vacio operativo — Saltar al contenido principal | AquaData | LSDFMS | 
+  [OK] portada servida desde web/index.html local
+
+PASO 1. GENERAR DATOS DESDE LA INTERFAZ (confirmacion requerida)
+  [OK] operacion GENERAR completada en backend — GENERAR terminado: 104,664 registros en 3 archivo(s) (12.0 MB) con 4 hilos en 233 ms
+  [OK] repositorio con 3 archivos y registros reales — 3 archivos, 104664 registros
+  [OK] progreso y logs reales capturados por la UI — tareas 3/3
+
+PASO 2. INDEX() PARALELO DESDE LA INTERFAZ
+  [OK] operacion INDEX completada — INDEX terminado: 104,664 registros indexados en 5 indices (349 ms; fase 1 243 ms, fase 2 105 ms)
+  [OK] logs muestran hilos trabajadores reales [index- / [fusion- — log de hilos
+  [OK] 5 indices construidos y actualizados — id:104664, estacion:104664, parametro:104664, fecha:104664, cuenca:104664
+
+PASO 3. INICIO CON ESTADO REAL DEL REPOSITORIO
+  [OK] Inicio refleja el repositorio generado e indexado — activos=104664
+  [OK] pill de estado superior indica Actualizado
+
+PASO 4. CONSULTA DE MEDICIONES POR INDICE DESDE LA INTERFAZ
+  [OK] consulta por indice parametro=2 devuelve mediciones reales — 100 filas visibles, resumen con lecturas de indice
+
+PASO 5. PUNTOS DE MUESTREO Y SALTO A MEDICIONES
+  [OK] catalogo de 12 estaciones referenciales visible
+  [OK] enlace "Ver mediciones" consulta la estacion seleccionada — RJ-01 Chicla
+
+PASO 6. EXPLORACION DE ARCHIVOS E INSPECCION DE REGISTROS
+  [OK] componentes F001..F003 con tamano y registros reales
+  [OK] modal Inspeccionar muestra registros reales de F001.dat — INSPECCIÓN SECUENCIAL | F001.dat · registros activos
+
+PASO 7. PURGAR (ELIMINACION LOGICA) DESDE LA INTERFAZ CON CONFIRMACION
+  [OK] operacion PURGAR completada — PURGAR terminado: 9,798 registros marcados (1.1 MB) [parametro=7 (Plomo (Pb))]
+  [OK] borrado logico: aumentan eliminados y bajan activos sin cambiar el tamano — eliminados=9798, activos=94866, bytes=12585134
+
+PASO 8. PACK() COMPACTACION + REINDEXACION DESDE LA INTERFAZ CON CONFIRMACION
+  [OK] operacion PACK completada — PACK terminado: 9,798 registros eliminados fisicamente, 1.1 MB recuperados (12.0 MB -> 10.9 MB); reindexados 94,866 registros en 5 indices
+  [OK] PACK elimina fisicamente lo marcado y conserva los activos — activos=94866, tamano=11418562, gen=3
+  [OK] los 5 indices quedan reconstruidos y actualizados tras PACK — id:94866, estacion:94866, parametro:94866, fecha:94866, cuenca:94866
+  [OK] logs reales de PACK/reindexacion visibles — 20 lineas de log
+
+PASO 9. VERIFICAR CONSISTENCIA DESDE LA INTERFAZ
+  [OK] operacion VERIFICAR completada y correcta — VERIFICAR: CORRECTO
+
+PASO 10. VISTA DE INDICES (5 CAMPOS ACTUALIZADOS)
+  [OK] vista de indices muestra los 5 campos actualizados — id(1p), estacion(1p), parametro(1p), fecha(1p), cuenca(1p)
+
+PASO 11. VISTA DE MONITOREO CON METRICAS REALES DE JVM Y OPERACION
+  [OK] metricas reales de JVM disponibles en backend — nucleos=16, hilos=25, heapMax=2994MB
+  [OK] vista de Monitoreo renderiza metricas y actividad reciente — Saltar al contenido principal AquaData LSDFMS Calidad del agua · Río Rímac MÓDULOS Inicio Mediciones Puntos de
+
+PASO 12. BENCHMARK PARALELO DESDE LA INTERFAZ (hilos 1,2)
+  [OK] operacion BENCHMARK completada — BENCHMARK terminado: resultados guardados en C:\Users\sebas\Desktop\ciclo 8\programacion concurrente\proyecto final\proyecto-simulador\resultados\benchmark.csv
+  [OK] benchmark.csv generado con filas reales de speedup — 1h: index 174ms, pack 40ms | 2h: index 119ms, pack 27ms
+
+PASO 13. REPORTES E HISTORIAL, BENCHMARK Y ARTEFACTOS
+  [OK] Reportes muestra historial, benchmark y artefactos reales — PACK/VERIFICAR/artefactos visibles
+
+PASO 14. CONFIGURACION Y CATALOGOS DE DOMINIO
+  [OK] Configuracion muestra catalogos, topologia y procedencia de datos — catalogos + topologia + procedencia
+
+PASO 15. VERIFICACIONES GLOBALES DE LA SESION
+  [OK] sin errores de consola ni excepciones JS — consoleErrors=0, excepciones=0
+  [OK] sin peticiones externas (interfaz local/offline) — solo recursos locales
+  [OK] estado final coherente: repositorio, 5 indices y activos preservados — archivos=3, activos=94866, indices=5/5
+  [OK] historial persistente contiene todas las operaciones de la sesion — BENCHMARK, VERIFICAR, PACK, PURGAR, INDEX, GENERAR
+
+Capturas generadas en: C:\Users\sebas\Desktop\ciclo 8\programacion concurrente\proyecto final\proyecto-simulador\resultados (ui_e2e_*.png)
+Operaciones registradas en: C:\Users\sebas\Desktop\ciclo 8\programacion concurrente\proyecto final\proyecto-simulador\resultados\historial.jsonl
+------------------------------------------------------------------------------
+RESULTADO: PASS
+  Artefacto ....... C:\Users\sebas\Desktop\ciclo 8\programacion concurrente\proyecto final\proyecto-simulador\resultados\e2e_web.txt
+  Repetible con ... node herramientas/e2e_web.mjs
+  Codigo de salida . 0
+==============================================================================

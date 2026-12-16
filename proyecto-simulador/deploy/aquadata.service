@@ -1,0 +1,18 @@
+[Unit]
+Description=AquaData LSDFMS - interfaz web y API (un servidor, hilos locales)
+After=network.target
+
+[Service]
+Type=simple
+User=aquadata
+Group=aquadata
+WorkingDirectory=/opt/aquadata
+EnvironmentFile=/etc/aquadata/aquadata.env
+ExecStart=/usr/bin/java -cp out lsdfms.Main servidor-web --dir ${AQUADATA_DIR} --resultados ${AQUADATA_RESULTADOS} --web web --host 0.0.0.0 --puerto ${AQUADATA_PUERTO}
+Restart=on-failure
+RestartSec=5
+# El repositorio y los resultados deben ser persistentes en disco.
+ReadWritePaths=${AQUADATA_DIR} ${AQUADATA_RESULTADOS}
+
+[Install]
+WantedBy=multi-user.target
