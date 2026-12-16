@@ -12,14 +12,22 @@
 #   E2E_ARCHIVOS / E2E_MB   tamano de la E2E remota (5 x 64 MB por defecto)
 #
 # Se ejecuta desde la carpeta proyecto-simulador (Git Bash en Windows, o Linux/macOS).
+# El token nunca va en la linea de comandos ni por HTTP: viaja por la entrada estandar
+# de SSH y las operaciones de evidencia se lanzan desde la propia VM contra 127.0.0.1.
 set -euo pipefail
 
 ACCION="${1:-}"
 DESTINO="${2:-}"
 CLAVE="${3:-}"
 PUERTO="${AQUADATA_PORT:-8080}"
+ENTORNO="${AQUADATA_ENTORNO:-VM cloud}"
 if [[ -z "$ACCION" || -z "$DESTINO" ]]; then
   sed -n '4,13p' "$0"
+  exit 1
+fi
+PROHIBIDOS='["\\$`]'
+if [[ ! "$PUERTO" =~ ^[0-9]+$ ]] || [[ "$ENTORNO" =~ $PROHIBIDOS ]] || [[ "$ENTORNO" == *$'\n'* ]]; then
+  echo "AQUADATA_PORT debe ser numerico; AQUADATA_ENTORNO no admite comillas, barras invertidas, \$, \` ni saltos de linea"
   exit 1
 fi
 cd "$(dirname "$0")/.."
@@ -48,65 +56,48 @@ chown -R aquadata:aquadata /var/lib/aquadata
 EOF
 
   echo "== Copiando la aplicacion =="
-  tar czf - out web deploy/aquadata.service | remoto 'sudo tar xzf - -C /opt/aquadata && sudo chown -R root:root /opt/aquadata'
+  tar czf - out web deploy/aquadata.service deploy/operacion.sh \
+    | remoto 'sudo tar xzf - -C /opt/aquadata && sudo chown -R root:root /opt/aquadata && sudo chmod 755 /opt/aquadata/deploy/operacion.sh'
 
   echo "== Configurando el servicio =="
-  remoto "sudo AQUADATA_TOKEN='${AQUADATA_TOKEN:-}' AQUADATA_ENTORNO='${AQUADATA_ENTORNO:-VM cloud}' PUERTO='$PUERTO' bash -s" <<'EOF'
+  {
+    printf 'TOKEN_DADO=%q\nENTORNO=%q\nPUERTO=%q\n' "${AQUADATA_TOKEN:-}" "$ENTORNO" "$PUERTO"
+    cat <<'EOF'
 set -euo pipefail
 if [[ ! -f /etc/aquadata.env ]]; then
-  TOKEN="${AQUADATA_TOKEN:-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')}"
-  cat > /etc/aquadata.env <<ENV
-AQUADATA_DIR=/var/lib/aquadata/datos
-AQUADATA_RESULTADOS=/var/lib/aquadata/resultados
-AQUADATA_HOST=0.0.0.0
-AQUADATA_PORT=$PUERTO
-AQUADATA_ENTORNO=$AQUADATA_ENTORNO
-AQUADATA_TOKEN=$TOKEN
-ENV
-  chmod 600 /etc/aquadata.env
-  echo "Token de operaciones generado y guardado en /etc/aquadata.env (sudo cat /etc/aquadata.env)"
+  TOKEN="${TOKEN_DADO:-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')}"
+  (
+    umask 077
+    printf 'AQUADATA_DIR=/var/lib/aquadata/datos\nAQUADATA_RESULTADOS=/var/lib/aquadata/resultados\n' > /etc/aquadata.env
+    printf 'AQUADATA_HOST=0.0.0.0\nAQUADATA_PORT=%s\nAQUADATA_ENTORNO="%s"\nAQUADATA_TOKEN=%s\n' \
+      "$PUERTO" "$ENTORNO" "$TOKEN" >> /etc/aquadata.env
+  )
+  echo "Token de operaciones guardado en /etc/aquadata.env (sudo cat /etc/aquadata.env)"
 fi
 cp /opt/aquadata/deploy/aquadata.service /etc/systemd/system/aquadata.service
 systemctl daemon-reload
 systemctl enable aquadata >/dev/null
 systemctl restart aquadata
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then ufw allow "$PUERTO/tcp" >/dev/null; fi
-for i in $(seq 1 30); do
+for _ in $(seq 1 30); do
   if curl -fsS "http://127.0.0.1:$PUERTO/health" >/dev/null 2>&1; then echo "Servicio activo"; exit 0; fi
   sleep 1
 done
 journalctl -u aquadata -n 40 --no-pager
 exit 1
 EOF
+  } | remoto 'sudo bash -s'
   echo "Interfaz: http://$HOST:$PUERTO"
 }
 
-esperar_operacion() {
-  local estado
-  for _ in $(seq 1 1200); do
-    estado="$(curl -fsS "http://$HOST:$PUERTO/api/operacion")"
-    if [[ "$estado" == *'"activa":false'* ]]; then
-      echo "$estado" | sed -E 's/.*"tipo":"([A-Z]+)","estado":"([A-Z]+)".*"resumen":("[^"]*"|null).*/  \1 \2 \3/'
-      [[ "$estado" == *'"estado":"COMPLETADO"'* ]] && return 0 || return 1
-    fi
-    sleep 1
-  done
-  return 1
-}
-
 operacion() {
-  local token="$1" cuerpo="$2"
-  curl -fsS -X POST "http://$HOST:$PUERTO/api/operaciones" -H 'Content-Type: application/json' \
-    -H "X-AquaData-Token: $token" -d "$cuerpo" >/dev/null
-  esperar_operacion
+  printf '%s\n' "$1" | remoto 'sudo /opt/aquadata/deploy/operacion.sh'
 }
 
 evidencia() {
   local salida="resultados/cloud"
   mkdir -p "$salida"
   local informe="$salida/evidencia_cloud.txt"
-  local token
-  token="${AQUADATA_TOKEN:-$(remoto "sudo sed -n 's/^AQUADATA_TOKEN=//p' /etc/aquadata.env")}"
   {
     echo "AquaData LSDFMS - evidencia de ejecucion remota"
     echo "Fecha local : $(date '+%Y-%m-%d %H:%M:%S %z')"
@@ -117,21 +108,21 @@ evidencia() {
     echo "proveedor/region (metadata de la VM, si el proveedor la expone):"
     remoto 'curl -fsS -m 2 http://169.254.169.254/metadata/v1/region 2>/dev/null && echo || echo "  no disponible"'
     echo
-    echo "== Salud del servicio vista desde esta maquina =="
+    echo "== Servicio visto desde esta maquina (sin token, solo lectura) =="
     curl -fsS "http://$HOST:$PUERTO/health"; echo
     curl -fsS "http://$HOST:$PUERTO/api/config" | sed -E 's/.*"entorno":(\{[^}]*\}).*/entorno: \1/'
     echo
-    echo "== Operaciones INDEX y PACK ejecutadas en el servidor por la API =="
-    operacion "$token" '{"tipo":"generar","archivos":8,"mb":64,"confirmar":true}'
-    operacion "$token" '{"tipo":"index"}'
-    operacion "$token" '{"tipo":"purgar","criterio":"estacion","valor":103,"confirmar":true}'
-    operacion "$token" '{"tipo":"pack","confirmar":true}'
-    operacion "$token" '{"tipo":"verificar","paso":500}'
+    echo "== Operaciones ejecutadas en el servidor =="
+    operacion '{"tipo":"generar","archivos":8,"mb":64,"confirmar":true}'
+    operacion '{"tipo":"index"}'
+    operacion '{"tipo":"purgar","criterio":"estacion","valor":103,"confirmar":true}'
+    operacion '{"tipo":"pack","confirmar":true}'
+    operacion '{"tipo":"verificar","paso":500}'
     curl -fsS "http://$HOST:$PUERTO/api/estado" | sed -E 's/.*"repositorio":(\{[^}]*\}).*/repositorio: \1/'
     echo
   } | tee "$informe"
 
-  echo "== E2E completa en el servidor =="
+  echo "== E2E completa en el servidor ==" | tee -a "$informe"
   remoto "cd /opt/aquadata && sudo -u aquadata java -cp out lsdfms.Main e2e --dir /var/lib/aquadata/datos_e2e \
     --archivos ${E2E_ARCHIVOS:-5} --mb ${E2E_MB:-64} --salida /var/lib/aquadata/resultados/e2e_aquadata.txt > /dev/null; \
     echo \"codigo de salida: \$?\"" | tee -a "$informe"

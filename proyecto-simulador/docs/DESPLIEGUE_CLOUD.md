@@ -73,11 +73,12 @@ Genera en `resultados/cloud/`:
 - Persistencia: `/var/lib/aquadata/datos` (datos, índice, metadata) y `/var/lib/aquadata/resultados`.
 - Reinicio: `sudo systemctl restart aquadata`. Al arrancar se ejecuta `Recuperador`: si un PACK quedó cortado después del journal, se completa; si fue antes, se borran los temporales y los originales siguen válidos; si `metadata.cat` falta o no coincide, se reconstruye desde las cabeceras.
 - Token: `sudo cat /etc/aquadata.env`; la interfaz lo pide la primera vez que se lanza una operación y lo guarda en la sesión del navegador.
+- El servicio habla HTTP sin cifrar. Las consultas son de solo lectura, pero el token de operaciones no debería viajar así por internet: para lanzar operaciones desde la interfaz conviene abrirla por un túnel SSH (`ssh -L 8080:127.0.0.1:8080 usuario@IP` y luego `http://127.0.0.1:8080`) o poner un proxy TLS delante. El script de evidencia ya no envía el token por la red: `deploy/operacion.sh` se instala en la VM y lanza cada operación contra 127.0.0.1 leyendo el token de `/etc/aquadata.env`; el token inicial viaja por la entrada estándar de SSH y el archivo se crea con `umask 077`.
 
 ## Estado
 
 | Paso | Estado |
 |---|---|
 | Imagen Docker construida y E2E dentro del contenedor | hecho (PASS) |
-| Script de instalación y evidencia | listo; sintaxis validada |
+| Script de instalación y evidencia | listo; sintaxis y validaciones probadas; `deploy/operacion.sh` probado contra el contenedor (generar, index, purgar, pack, verificar y el rechazo de un PACK sin confirmación) |
 | Instalación en la VM cloud y `evidencia` | pendiente de autorización del equipo para usar el servidor |
