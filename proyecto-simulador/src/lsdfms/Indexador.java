@@ -284,16 +284,33 @@ final class Indexador {
         }
 
         // lim[j][r] = primera entrada del run r que pertenece a la particion j
-        final long[][] lim = new long[particiones + 1][k];
+        long[][] limBruto = new long[particiones + 1][k];
         for (int r = 0; r < k; r++) {
-            lim[particiones][r] = n[r];
+            limBruto[particiones][r] = n[r];
             if (particiones == 1) continue;
             try (RandomAccessFile raf = new RandomAccessFile(rutas.get(r).toFile(), "r")) {
-                for (int j = 1; j < particiones; j++) lim[j][r] = cotaInferiorRun(raf, n[r], cortes[j - 1], ocho);
+                for (int j = 1; j < particiones; j++) limBruto[j][r] = cotaInferiorRun(raf, n[r], cortes[j - 1], ocho);
             }
         }
-
-        for (int j = 0; j < particiones; j++) {
+        // Claves repetidas (p. ej. cuenca o parametro) pueden repetir la misma frontera:
+        // se eliminan particiones vacias consecutivas para no crear archivos sin entradas.
+        List<long[]> limites = new ArrayList<>();
+        limites.add(limBruto[0]);
+        for (int j = 1; j <= particiones; j++) {
+            long[] actual = limBruto[j];
+            long[] anterior = limites.get(limites.size() - 1);
+            boolean igual = true;
+            for (int r = 0; r < k; r++) {
+                if (actual[r] != anterior[r]) {
+                    igual = false;
+                    break;
+                }
+            }
+            if (!igual) limites.add(actual);
+        }
+        final int nPart = limites.size() - 1;
+        final long[][] lim = limites.toArray(new long[0][]);
+        for (int j = 0; j < nPart; j++) {
             final int part = j;
             tareas.add(() -> {
                 long ti = System.nanoTime();
@@ -301,17 +318,17 @@ final class Indexador {
                 Bytes.putInt(cab, 0, Formato.MAGIC_INDICE);
                 Bytes.putInt(cab, 4, Formato.VERSION);
                 Bytes.putInt(cab, 8, campo);
-                Bytes.putInt(cab, 12, particiones);
+                Bytes.putInt(cab, 12, nPart);
                 Bytes.putLong(cab, 24, generacion);
                 long e = fusionarParticion(rutas, lim[part], lim[part + 1], rutaParcial(tmp, campo, part), cab);
                 if (detalle) {
                     Consola.hilo("INDEX fase 2  indice por %-9s particion %d/%d: fusion de %d runs -> %,d entradas,"
-                            + " %,d ms", Formato.CAMPOS[campo], part + 1, particiones, k, e,
+                            + " %,d ms", Formato.CAMPOS[campo], part + 1, nPart, k, e,
                             (System.nanoTime() - ti) / 1_000_000);
                 }
             });
         }
-        return particiones;
+        return nPart;
     }
 
     /** Busqueda binaria dentro de un run: primera entrada con clave >= clave. */
