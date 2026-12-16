@@ -1,0 +1,17 @@
+[Unit]
+Description=AquaData LSDFMS (API web e interfaz)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aquadata
+WorkingDirectory=/opt/aquadata
+EnvironmentFile=/etc/aquadata.env
+ExecStart=/usr/bin/java -XX:MaxRAMPercentage=70 -cp /opt/aquadata/out lsdfms.Main servidor-web --web /opt/aquadata/web
+Restart=on-failure
+RestartSec=5
+# Al arrancar, el servidor ejecuta Recuperador: completa un PACK interrumpido o borra temporales huerfanos.
+
+[Install]
+WantedBy=multi-user.target
