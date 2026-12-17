@@ -306,7 +306,8 @@ public final class Main {
         Metadata.imprimir(dir, false);
 
         titulo("6. BENCHMARK: 1 hilo vs N hilos (y equivalencia del indice)");
-        boolean ok = Benchmark.ejecutar(dir, parsear(listaHilos()), 3, Paths.get("resultados/benchmark.csv"));
+        // CSV propio: la demo usa otro repositorio y no debe pisar el benchmark de referencia.
+        boolean ok = Benchmark.ejecutar(dir, parsear(listaHilos()), 3, Paths.get("resultados/demo_benchmark.csv"));
 
         titulo("7. PACK() PARALELO + REINDEXACION PARALELA");
         pack(dir, hilos, null);

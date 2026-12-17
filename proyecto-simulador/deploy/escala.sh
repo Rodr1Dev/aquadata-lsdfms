@@ -7,7 +7,7 @@ DIR="$1"
 ARCHIVOS="$2"
 MB="$3"
 SALIDA="${4:-resultados/escala.txt}"
-J=(java -cp out lsdfms.Main)
+J=(java -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -cp out lsdfms.Main)
 
 paso() {
   local nombre="$1"
