@@ -60,6 +60,7 @@ function procesadores(e) {
 }
 
 const hilosPorDefecto = () => (estado.entorno ? estado.entorno.nucleos : 4);
+const maxHilos = () => (estado.entorno && estado.entorno.maxHilos ? estado.entorno.maxHilos : 16);
 
 function parametrosLegibles(p) {
   const nombres = { hilos: 'hilos', paso: 'paso', criterio: 'criterio', valor: 'valor', archivos: 'archivos', mb: 'MB/archivo', semilla: 'semilla', repeticiones: 'repeticiones', id: 'id', copia: 'copia en' };
@@ -244,7 +245,7 @@ async function vInicio(v) {
       ${kpi('Eliminados lógicos', n(r.eliminadosLogicos), r.eliminadosLogicos ? `${mb(r.bytesEliminados)} por recuperar con PACK` : 'nada pendiente de PACK')}
       ${kpi('Datos en disco', mb(r.tamanoDatos), `ranura W = ${r.anchoRanura} bytes`)}
       ${kpi('Relleno de ranuras', pct(r.bytesRelleno, r.tamanoDatos), `${mb(r.bytesRelleno)}: costo del acceso directo`)}
-      ${kpi('Índice', r.indiceVigente ? 'Vigente' : 'Pendiente', r.indiceVigente ? `${mb(r.tamanoIndice)} · 5 columnas en indice.idx` : 'ejecute INDEX tras el último cambio')}
+      ${kpi('Índice', r.indiceVigente ? 'Vigente' : 'Pendiente', r.indiceVigente ? `${mb(r.tamanoIndice)} · 5 columnas en indice.idx` : r.problemaIndice || 'ejecute INDEX tras el último cambio')}
     </div>
     <div class="rejilla dos">
       <section class="panel">
@@ -336,7 +337,7 @@ async function vMediciones(v, params) {
         <label>Resultados <input type="number" name="limite" min="1" max="200" value="${esc(params.get('limite') || 25)}"></label>
         <button class="boton">Consultar</button>
       </form>
-      <p class="tenue" style="margin:.7rem 0 0">Cada consulta ubica el rango con dos búsquedas binarias en la columna del índice, lee las entradas consecutivas y trae cada registro con un único seek a su ranura. Los eliminados lógicamente se omiten.</p>
+      <p class="tenue" style="margin:.7rem 0 0">Cada consulta ubica el rango con dos búsquedas binarias en la columna del índice, lee las entradas consecutivas y trae cada registro con un único seek a su ranura. El índice solo contiene registros activos: purgar o eliminar lo reconstruye.</p>
     </section>
     <section class="panel" id="c-resultado"><p class="cargando">Consultando el índice…</p></section>
     ${panelSerie(esq, params.get('serie') || params.get('clave') || 110, params.get('parametro') || 2)}`;
@@ -524,7 +525,7 @@ async function vIndices(v) {
       <section class="panel">
         <h2>Reconstruir el índice</h2>
         <form class="fila" id="f-index">
-          <label>Hilos de la fase 1 <input type="number" name="hilos" min="1" max="256" value="${hilosPorDefecto()}"></label>
+          <label>Hilos de la fase 1 <input type="number" name="hilos" min="1" max="${maxHilos()}" value="${hilosPorDefecto()}"></label>
           <button class="boton">Ejecutar INDEX</button>
         </form>
         <p class="tenue">El valor inicial es el número de hilos de CPU del servidor (${esc(procesadores(estado.entorno))}). Con 1 hilo todo se ejecuta en serie: es la referencia para comparar (ver Reportes).</p>
@@ -553,7 +554,7 @@ async function vProcesamiento(v) {
         <section class="panel">
           <h2>INDEX y verificación</h2>
           <form class="fila" id="f-op-index">
-            <label>Hilos <input type="number" name="hilos" min="1" max="256" value="${hilosPorDefecto()}"></label>
+            <label>Hilos <input type="number" name="hilos" min="1" max="${maxHilos()}" value="${hilosPorDefecto()}"></label>
             <button class="boton" data-tipo="index">INDEX</button>
             <button class="boton secundario" data-tipo="verificar">Verificar</button>
             <button class="boton secundario" data-tipo="recuperar">Recuperar</button>
@@ -561,6 +562,7 @@ async function vProcesamiento(v) {
         </section>
         <section class="panel">
           <h2>Purga lógica (marca, no borra)</h2>
+          <p class="tenue">Marca los registros y reconstruye el índice sin ellos. Las ranuras siguen ocupadas hasta el PACK.</p>
           <form class="fila" id="f-purgar">
             <label>Criterio
               <select name="criterio" id="p-criterio">
@@ -577,7 +579,7 @@ async function vProcesamiento(v) {
         <section class="panel">
           <h2>PACK() y eliminación puntual</h2>
           <form class="fila" id="f-pack">
-            <label>Hilos <input type="number" name="hilos" min="1" max="256" value="${hilosPorDefecto()}"></label>
+            <label>Hilos <input type="number" name="hilos" min="1" max="${maxHilos()}" value="${hilosPorDefecto()}"></label>
             <button class="boton peligro">PACK + reindexar</button>
           </form>
           <form class="fila" id="f-eliminar" style="margin-top:.8rem">
@@ -618,7 +620,7 @@ async function vProcesamiento(v) {
     const legible = campo.tagName === 'SELECT' ? campo.options[campo.selectedIndex].text : f.get('valor');
     const criterio = { estacion: 'de la estación', parametro: 'del parámetro', nivel: 'con nivel', antes: 'anteriores a' }[f.get('criterio')];
     lanzar({ tipo: 'purgar', criterio: f.get('criterio'), valor: f.get('valor') },
-      `Se marcarán como eliminados los registros ${criterio} ${legible}. Seguirán en disco hasta ejecutar PACK.`);
+      `Se marcarán como eliminados los registros ${criterio} ${legible}. El índice se reconstruye sin ellos; seguirán en disco hasta ejecutar PACK.`);
   });
   $('#f-pack').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -627,7 +629,7 @@ async function vProcesamiento(v) {
   });
   $('#f-eliminar').addEventListener('submit', (e) => {
     e.preventDefault();
-    lanzar({ tipo: 'eliminar', id: e.target.id.value.trim() }, `Se marcará como eliminado el registro ${e.target.id.value.trim()}.`);
+    lanzar({ tipo: 'eliminar', id: e.target.id.value.trim() }, `Se marcará como eliminado el registro ${e.target.id.value.trim()} y se reconstruirá el índice sin él.`);
   });
   $('#f-generar').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -693,7 +695,7 @@ async function vReportes(v) {
               <td>${f.igualASerial === undefined ? '—' : f.igualASerial ? etiqueta('Idéntico', 'ok') : etiqueta('Distinto', 'error')}</td></tr>`).join('')}</tbody>
           </table></div>
         </div>
-        <p class="tenue">resultados/benchmark.csv · ${esc(b.modificado)} · ${b.filas[0].almacenamiento ? `datos en <strong>${esc(b.filas[0].almacenamiento)}</strong>` : 'sistema de archivos no registrado'} · mejor de varias corridas sobre los mismos datos. Fase 1 reparte tramos de ranuras entre los hilos pedidos; fase 2 usa siempre cinco hilos, uno por índice, e incluye la escritura sincronizada de <span class="mono">indice.idx</span>. ${esc(notaAlmacenamiento(b.filas[0].almacenamiento))}</p>`
+        <p class="tenue">resultados/benchmark.csv · ${esc(b.modificado)} · ${b.filas[0].almacenamiento ? `datos en <strong>${esc(b.filas[0].almacenamiento)}</strong>` : 'sistema de archivos no registrado'} · mejor de varias corridas sobre los mismos datos. Fase 1 reparte tramos de ranuras entre los hilos pedidos; con más de un hilo, la fase 2 usa cinco, uno por índice (con 1 hilo es serial), e incluye la escritura sincronizada de <span class="mono">indice.idx</span>. ${esc(notaAlmacenamiento(b.filas[0].almacenamiento))}</p>`
       : '<p class="vacio">Aún no hay benchmark. Ejecútelo con el formulario de abajo.</p>'}
       <form class="fila" id="f-bench">
         <label>Hilos a comparar <input name="hilos" value="${esc(listaHilosPorDefecto())}"></label>

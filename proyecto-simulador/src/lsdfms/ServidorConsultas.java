@@ -108,6 +108,13 @@ final class ServidorConsultas {
 
     /** Ejecuta el servidor y verifica todas las respuestas. */
     static Resultado ejecutar(Path dir, int clientes, int consultas, int hilos, long semilla) throws Exception {
+        if (clientes < 1 || hilos < 1 || consultas < 0) {
+            throw new IllegalArgumentException("El servidor de consultas necesita al menos 1 cliente y 1 hilo servidor"
+                    + " (clientes=" + clientes + ", hilos=" + hilos + ", consultas=" + consultas + ")");
+        }
+        // Falla antes de lanzar hilos si el indice no se puede usar: si fallara en todos los servidores, los
+        // clientes quedarian esperando respuestas.
+        Indice.abrir(dir, Formato.CAMPO_ID).close();
         long t0 = System.nanoTime();
         final Resultado res = new Resultado();
         res.clientes = clientes;
@@ -117,7 +124,7 @@ final class ServidorConsultas {
         final Contexto ctx = contexto(dir);
         final ColaSincronizada<Solicitud> entrada = new ColaSincronizada<>();
         final Envios envios = new Envios();
-        @SuppressWarnings("unchecked")
+        @SuppressWarnings({"unchecked", "rawtypes"})
         final ColaSincronizada<Respuesta>[] buzones = new ColaSincronizada[clientes];
         for (int c = 0; c < clientes; c++) buzones[c] = new ColaSincronizada<>();
 
@@ -188,6 +195,8 @@ final class ServidorConsultas {
             synchronized (error) {
                 if (error[0] == null) error[0] = e;
             }
+            // Sin esto los clientes esperarian para siempre respuestas que ningun servidor va a enviar.
+            for (ColaSincronizada<Respuesta> b : buzones) b.cerrar();
         } finally {
             synchronized (res) {
                 res.microsServidorSuma += usSuma;

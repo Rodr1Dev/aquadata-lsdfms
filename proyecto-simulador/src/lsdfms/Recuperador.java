@@ -1,6 +1,7 @@
 package lsdfms;
 
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,8 +19,14 @@ import java.util.List;
  *  2. Sin journal: los Fk.dat.tmp que queden son de un PACK cortado antes de
  *     confirmar; los originales siguen siendo validos y los .tmp se borran.
  *     Tambien se limpian temporales de INDEX y del catalogo.
- *  3. Si metadata.cat falta, esta corrupto o no coincide con las cabeceras,
+ *  3. Reconciliacion: se recuentan las marcas de eliminacion reales de cada
+ *     archivo. Una purga cortada entre el volcado de marcas y la cabecera deja
+ *     la cabecera desactualizada; se corrige con los valores reales. Un
+ *     registro corrupto aborta la recuperacion (no se declara coherente).
+ *  4. Si metadata.cat falta, esta corrupto o no coincide con las cabeceras,
  *     se reconstruye desde las cabeceras fisicas.
+ *  5. Un indice que no se puede usar (truncado, obsoleto o que no refleja las
+ *     eliminaciones) se borra para que el estado no lo muestre como vigente.
  */
 final class Recuperador {
     private Recuperador() {}
@@ -78,6 +85,8 @@ final class Recuperador {
             acciones.add("Runs de un INDEX interrumpido eliminados");
         }
 
+        reconciliar(dir, acciones);
+
         Metadata.Catalogo cat;
         try {
             cat = Metadata.leer(dir);
@@ -97,7 +106,11 @@ final class Recuperador {
             try (Indice idx = Indice.abrir(dir, Formato.CAMPO_ID)) {
                 acciones.add("Indice vigente: " + idx.entradas + " entradas por columna");
             } catch (IOException e) {
-                acciones.add("Indice no utilizable (" + e.getMessage() + ")");
+                String problema = e.getMessage();
+                Metadata.borrarIndice(dir);
+                cat = Metadata.actualizar(dir, cat.archivos.size(), "RECUPERAR");
+                if (acciones.get(0).startsWith("Repositorio coherente")) acciones.remove(0);
+                acciones.add(0, "Indice no utilizable eliminado (" + problema + "): ejecute INDEX");
             }
         } else {
             acciones.add("No hay indice: ejecute INDEX");
@@ -106,6 +119,34 @@ final class Recuperador {
                 cat.archivos.size(),
                 cat.totalRegistros(), cat.totalEliminados()));
         return acciones;
+    }
+
+    /** Recuenta las marcas reales de cada archivo y corrige la cabecera si no coincide. */
+    private static void reconciliar(Path dir, List<String> acciones) throws IOException {
+        for (int num = 1; Files.exists(Metadata.rutaDatos(dir, num)); num++) {
+            Path ruta = Metadata.rutaDatos(dir, num);
+            CabeceraArchivo cab = CabeceraArchivo.leer(ruta);
+            long eliminados = 0, bytes = 0;
+            try (LectorSecuencial in = new LectorSecuencial(ruta, "r", cab)) {
+                while (in.siguiente()) {
+                    if (in.buf[in.pos + Formato.OFF_MARCA] == Formato.ACTIVO) continue;
+                    eliminados++;
+                    bytes += in.len;
+                }
+            } catch (IOException e) {
+                throw new IOException("No se puede recuperar: " + e.getMessage()
+                        + ". Restaure el archivo o regenere el repositorio", e);
+            }
+            if (eliminados == cab.eliminados && bytes == cab.bytesEliminados) continue;
+            acciones.add(String.format("%s: la cabecera declaraba %,d eliminados y hay %,d marcas reales (purga"
+                    + " interrumpida); cabecera corregida", Metadata.nombreDatos(num), cab.eliminados, eliminados));
+            cab.eliminados = eliminados;
+            cab.bytesEliminados = bytes;
+            try (RandomAccessFile raf = new RandomAccessFile(ruta.toFile(), "rw")) {
+                cab.escribir(raf);
+                raf.getFD().sync();
+            }
+        }
     }
 
     /** El catalogo coincide con las cabeceras y tamanos fisicos? */

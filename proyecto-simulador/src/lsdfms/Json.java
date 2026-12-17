@@ -100,6 +100,7 @@ final class Json {
     private static final class Parser {
         final String s;
         int i;
+        int profundidad; // acotada: un cuerpo con miles de '[' agotaria la pila del hilo HTTP
 
         Parser(String s) {
             this.s = s;
@@ -116,13 +117,23 @@ final class Json {
         Object valor() {
             if (i >= s.length()) throw error("fin inesperado");
             char c = s.charAt(i);
-            if (c == '{') return objeto();
-            if (c == '[') return arreglo();
+            if ((c == '{' || c == '[') && profundidad >= 32) throw error("anidamiento mayor que 32 niveles");
+            if (c == '{') return anidado(true);
+            if (c == '[') return anidado(false);
             if (c == '"') return texto();
             if (s.startsWith("true", i)) { i += 4; return Boolean.TRUE; }
             if (s.startsWith("false", i)) { i += 5; return Boolean.FALSE; }
             if (s.startsWith("null", i)) { i += 4; return null; }
             return numero();
+        }
+
+        Object anidado(boolean esObjeto) {
+            profundidad++;
+            try {
+                return esObjeto ? objeto() : arreglo();
+            } finally {
+                profundidad--;
+            }
         }
 
         Map<String, Object> objeto() {

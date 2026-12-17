@@ -6,10 +6,14 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -133,6 +137,30 @@ final class Metadata {
     /** Unico archivo de indice: una columna por campo (ver Formato). */
     static Path rutaIndice(Path dir) {
         return dir.resolve(INDICE);
+    }
+
+    static final String BLOQUEO = ".lsdfms.lock";
+
+    /**
+     * Bloqueo exclusivo del repositorio entre procesos (FileLock del sistema operativo). Lo toman las operaciones
+     * de escritura de la consola y el servidor web durante toda su vida; el candado de Operaciones solo coordina
+     * hilos dentro de una JVM. Cerrar el canal libera el bloqueo, y el sistema lo libera si el proceso muere.
+     */
+    static FileChannel bloquear(Path dir) throws IOException {
+        Files.createDirectories(dir);
+        FileChannel canal = FileChannel.open(dir.resolve(BLOQUEO), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        FileLock bloqueo;
+        try {
+            bloqueo = canal.tryLock();
+        } catch (OverlappingFileLockException e) {
+            bloqueo = null;
+        }
+        if (bloqueo == null) {
+            canal.close();
+            throw new IOException("Otro proceso esta usando el repositorio " + dir
+                    + " (el servidor web u otra operacion de consola). Espere a que termine o detenga el servidor.");
+        }
+        return canal;
     }
 
     static boolean existeIndice(Path dir) {
@@ -381,7 +409,12 @@ final class Metadata {
         Consola.log("  %-9s %11s %,11d %,10d %6s %11s %11s", "TOTAL", Consola.mb(c.tamanoDatos()), c.totalRegistros(),
                 c.totalEliminados(), "", Consola.mb(c.relleno()), Consola.mb(c.bytesEliminados()));
         Consola.log("%nIndice (%s, una columna por campo):", INDICE);
-        if (c.indices.isEmpty()) Consola.log("  (no existe: ejecute 'index')");
+        String problema = Indice.problema(dir);
+        if (c.indices.isEmpty() || !existeIndice(dir)) {
+            Consola.log("  (no existe: ejecute 'index')");
+            return;
+        }
+        if (problema != null) Consola.log("  NO VIGENTE: %s", problema);
         for (InfoIndice i : c.indices) {
             Consola.log("  columna %-10s entradas=%,d tamano=%s generacion=%d", i.campo, i.entradas,
                     Consola.mb(i.tamano), i.generacion);

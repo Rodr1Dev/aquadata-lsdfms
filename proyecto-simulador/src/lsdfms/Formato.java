@@ -152,6 +152,17 @@ final class Formato {
         if (tipo == TIPO_ESTACION ? parametro != 0 : parametro < 1 || parametro > Dominio.PARAMETROS.length - 1) {
             return "parametro " + parametro + " invalido para " + TIPOS[tipo];
         }
+        long estacion = Bytes.getLong(b, p + OFF_ESTACION);
+        if (Dominio.estacion(estacion) == null) return "estacion " + estacion + " desconocida";
+        // Las cadenas de longitud variable deben caber dentro de la longitud declarada del registro: una longitud
+        // corrupta haria leer relleno como texto o salirse del registro al decodificarlo.
+        int q = tipo == TIPO_MEDICION ? OFF_M_UNIDAD : tipo == TIPO_ESTACION ? OFF_E_NOMBRE : OFF_A_MENSAJE;
+        int cadenas = tipo == TIPO_ALERTA ? 2 : 3;
+        for (int i = 0; i < cadenas; i++) {
+            if (q + 2 > len) return "cadena " + (i + 1) + " fuera del registro";
+            q += 2 + Bytes.lenCadena(b, p + q);
+            if (q > len) return "cadena " + (i + 1) + " excede la longitud del registro (" + len + ")";
+        }
         return null;
     }
 }

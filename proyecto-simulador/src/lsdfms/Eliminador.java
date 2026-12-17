@@ -14,6 +14,12 @@ import java.util.List;
  *  - purgar: eliminacion masiva en paralelo (un hilo por archivo) segun una
  *    regla de negocio del monitoreo. Nunca elimina las fichas ESTACION: son
  *    el catalogo de puntos de muestreo de cada lote.
+ *
+ * Contrato con el indice: el indice solo contiene registros activos. Por eso
+ * ambas operaciones terminan reindexando; las posiciones no cambian (eso lo
+ * hace PACK), solo desaparecen las entradas de los registros marcados. Si el
+ * proceso se corta antes de reindexar, Indice.abrir detecta que las entradas
+ * ya no coinciden con los activos y exige 'index'.
  */
 final class Eliminador {
     private Eliminador() {}
@@ -31,10 +37,12 @@ final class Eliminador {
             try (RandomAccessFile raf = new RandomAccessFile(ruta.toFile(), "rw")) {
                 raf.seek(Formato.offsetDe(u) + Formato.OFF_MARCA);
                 raf.write(Formato.ELIMINADO);
+                raf.getFD().sync(); // la marca antes que la cabecera (ver Recuperador.reconciliar)
                 CabeceraArchivo cab = CabeceraArchivo.leer(raf);
                 cab.eliminados++;
                 cab.bytesEliminados += reg.length;
                 cab.escribir(raf);
+                raf.getFD().sync();
                 marcados++;
             }
         }
@@ -42,13 +50,16 @@ final class Eliminador {
         return marcados;
     }
 
-    static int eliminarPorId(Path dir, long id) throws IOException {
+    /** Marca el registro con ese id y reindexa. Devuelve {marcados, ms de reindexacion}. */
+    static long[] eliminarPorId(Path dir, long id, int hilos, boolean detalle) throws Exception {
         ListaLong u = new ListaLong();
         try (Indice idx = Indice.abrir(dir, Formato.CAMPO_ID)) {
             long ubic = idx.buscar(id);
             if (ubic >= 0) u.agregar(ubic);
         }
-        return marcar(dir, u);
+        int marcados = marcar(dir, u);
+        long ms = marcados > 0 ? Indexador.construir(dir, hilos, detalle).msTotal : 0;
+        return new long[] {marcados, ms};
     }
 
     static int criterio(String nombre) {
@@ -74,11 +85,12 @@ final class Eliminador {
      * Purga paralela: cada hilo recorre un archivo, marca los registros que
      * cumplen el criterio (la marca se regraba en su posicion) y actualiza la
      * cabecera de ese archivo. Ningun archivo es tocado por dos hilos.
-     * Devuelve {registros marcados, bytes utiles marcados, bytes de ranura marcados}.
+     * Al final reindexa. Devuelve {registros marcados, bytes utiles marcados,
+     * bytes de ranura marcados, ms de reindexacion}.
      */
     static long[] purgar(Path dir, int hilos, int criterio, long valor, boolean detalle) throws Exception {
         Metadata.Catalogo cat = Metadata.leer(dir);
-        final long[] totales = new long[3];
+        final long[] totales = new long[4];
         List<PoolHilos.Tarea> tareas = new ArrayList<>();
         for (Metadata.InfoArchivo a : cat.archivos) {
             final int num = a.num;
@@ -101,6 +113,7 @@ final class Eliminador {
                         cab.eliminados += marcados;
                         cab.bytesEliminados += bytes;
                         cab.escribir(raf);
+                        raf.getFD().sync();
                     }
                 }
                 synchronized (totales) {
@@ -116,6 +129,7 @@ final class Eliminador {
         }
         PoolHilos.ejecutar("purga", hilos, tareas);
         Metadata.actualizar(dir, cat.archivos.size(), "PURGAR " + CRITERIOS[criterio] + " (" + hilos + " hilos)");
+        if (totales[0] > 0) totales[3] = Indexador.construir(dir, hilos, detalle).msTotal;
         return totales;
     }
 }

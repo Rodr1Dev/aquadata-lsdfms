@@ -1,11 +1,13 @@
 package lsdfms;
 
+import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Scanner;
+import java.util.Set;
 
 /**
  * AquaData LSDFMS - bitacora de monitoreo de calidad del agua del rio Rimac.
@@ -18,6 +20,8 @@ import java.util.Scanner;
  */
 public final class Main {
     private static final int NUCLEOS = Runtime.getRuntime().availableProcessors();
+    /** Tope de hilos por operacion: cada hilo de INDEX reserva arreglos de su tramo, asi que no puede crecer sin limite. */
+    static final int MAX_HILOS = Math.max(16, 4 * NUCLEOS);
 
     public static void main(String[] args) {
         try {
@@ -53,9 +57,22 @@ public final class Main {
         return Paths.get(o.getOrDefault("dir", env != null && !env.isBlank() ? env : "datos"));
     }
 
+    /** Comandos que escriben en el repositorio: toman el bloqueo entre procesos (servidor-web lo toma al iniciar). */
+    private static final Set<String> ESCRITURA = Set.of("generar", "index", "pack", "recuperar", "eliminar", "purgar",
+            "benchmark", "demo");
+
     private static void ejecutar(String comando, Map<String, String> o) throws Exception {
         Path dir = directorio(o);
-        int hilos = comando.equals("benchmark") ? NUCLEOS : entero(o, "hilos", NUCLEOS);
+        int hilos = comando.equals("benchmark") ? NUCLEOS : validarHilos(entero(o, "hilos", NUCLEOS));
+        FileChannel bloqueo = ESCRITURA.contains(comando) ? Metadata.bloquear(dir) : null;
+        try {
+            ejecutar(comando, o, dir, hilos);
+        } finally {
+            if (bloqueo != null) bloqueo.close();
+        }
+    }
+
+    private static void ejecutar(String comando, Map<String, String> o, Path dir, int hilos) throws Exception {
         switch (comando) {
             case "generar":
                 Generador.generar(dir, entero(o, "archivos", 8), entero(o, "mb", 64) * 1024L * 1024L, hilos,
@@ -78,8 +95,9 @@ public final class Main {
                 break;
             case "eliminar":
                 if (!o.containsKey("id")) throw new IllegalArgumentException("Use --id N");
-                int n = Eliminador.eliminarPorId(dir, Long.parseLong(o.get("id")));
-                Consola.log("ELIMINAR: %d registro(s) marcados como eliminados (eliminacion logica)", n);
+                long[] e = Eliminador.eliminarPorId(dir, Long.parseLong(o.get("id")), hilos, false);
+                Consola.log("ELIMINAR: %d registro(s) marcados como eliminados (eliminacion logica); indice"
+                        + " reconstruido sin ellos en %,d ms", e[0], e[1]);
                 break;
             case "purgar":
                 purgar(dir, hilos, o);
@@ -114,7 +132,7 @@ public final class Main {
                 break;
             case "benchmark":
                 if (!Benchmark.ejecutar(dir, parsear(o.getOrDefault("hilos", listaHilos())),
-                        entero(o, "repeticiones", 3), Paths.get(o.getOrDefault("csv", "resultados/benchmark.csv")))) {
+                        Math.max(1, entero(o, "repeticiones", 3)), Paths.get(o.getOrDefault("csv", "resultados/benchmark.csv")))) {
                     System.exit(2);
                 }
                 break;
@@ -136,8 +154,18 @@ public final class Main {
     static int[] parsear(String lista) {
         String[] p = lista.split(",");
         int[] r = new int[p.length];
-        for (int i = 0; i < p.length; i++) r[i] = Integer.parseInt(p[i].trim());
+        for (int i = 0; i < p.length; i++) {
+            if (p[i].isBlank()) throw new IllegalArgumentException("Lista de hilos vacia o mal formada: '" + lista + "'");
+            r[i] = validarHilos(Integer.parseInt(p[i].trim()));
+        }
         return r;
+    }
+
+    static int validarHilos(int hilos) {
+        if (hilos < 1 || hilos > MAX_HILOS) {
+            throw new IllegalArgumentException("hilos debe estar entre 1 y " + MAX_HILOS + " (se recibio " + hilos + ")");
+        }
+        return hilos;
     }
 
     // ------------------------------------------------------------------ operaciones
@@ -179,8 +207,9 @@ public final class Main {
         Consola.log("PURGAR (eliminacion logica masiva) %s=%s con %d hilos", criterio, valor, hilos);
         long t0 = System.nanoTime();
         long[] t = Eliminador.purgar(dir, hilos, cri, v, true);
-        Consola.log("PURGAR terminado: %,d registros marcados (%s de ranuras por recuperar con PACK) en %,d ms", t[0],
-                Consola.mb(t[2]), (System.nanoTime() - t0) / 1_000_000);
+        Consola.log("PURGAR terminado: %,d registros marcados (%s de ranuras por recuperar con PACK) en %,d ms,"
+                + " incluida la reindexacion (%,d ms)", t[0], Consola.mb(t[2]), (System.nanoTime() - t0) / 1_000_000,
+                t[3]);
     }
 
     private static void servidor(Path dir, int clientes, int consultas, int hilos, long semilla) throws Exception {

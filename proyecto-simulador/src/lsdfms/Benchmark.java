@@ -58,7 +58,9 @@ final class Benchmark {
         Consola.log("%n  %-6s | %10s %8s %10s | %10s %8s %10s | %s", "HILOS", "INDEX ms", "SPEEDUP", "EFICIENCIA",
                 "PACK ms", "SPEEDUP", "EFICIENCIA", "INDICE = SERIAL");
         Files.createDirectories(csv.toAbsolutePath().getParent());
-        try (PrintWriter w = new PrintWriter(Files.newBufferedWriter(csv, StandardCharsets.UTF_8))) {
+        // Se escribe a un temporal y se mueve: la API puede leer el CSV mientras el benchmark corre.
+        Path tmp = csv.resolveSibling(csv.getFileName() + ".tmp");
+        try (PrintWriter w = new PrintWriter(Files.newBufferedWriter(tmp, StandardCharsets.UTF_8))) {
             w.println("hilos,index_ms,index_fase1_ms,index_fase2_ms,index_speedup,index_eficiencia,"
                     + "pack_ms,pack_speedup,pack_eficiencia,indice_sha256,igual_a_serial,almacenamiento");
             for (int i = 0; i < hilos.length; i++) {
@@ -73,6 +75,7 @@ final class Benchmark {
                         tF1[i], tF2[i], si, si / rel, tPack[i], sp, sp / rel, hash[i], igual, almacenamiento));
             }
         }
+        Metadata.mover(tmp, csv);
         Consola.log("  Equivalencia serial/paralelo del indice: %s", equivalentes ? "CORRECTA" : "DIFERENTE");
         Consola.log("  Resultados guardados en %s", csv);
         return equivalentes;

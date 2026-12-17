@@ -97,9 +97,14 @@ final class Operaciones {
     synchronized Operacion lanzar(String tipo, Map<String, Object> parametros, boolean escritura, Trabajo trabajo) {
         if (actual != null) return null;
         Operacion op = new Operacion("op-" + System.currentTimeMillis() + "-" + (++secuencia), tipo, parametros);
-        actual = op;
         Thread t = new Thread(() -> correr(op, escritura, trabajo), "operacion-" + tipo.toLowerCase());
-        t.start();
+        actual = op;
+        try {
+            t.start();
+        } catch (Throwable e) {
+            actual = null; // si no, todas las operaciones siguientes responderian 409
+            throw e;
+        }
         return op;
     }
 

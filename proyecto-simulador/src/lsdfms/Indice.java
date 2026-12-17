@@ -30,7 +30,8 @@ final class Indice implements Closeable {
 
     static Indice abrir(Path dir, int campo) throws IOException {
         if (!Metadata.existeIndice(dir)) throw new IOException("No existe el indice. Ejecute 'index'.");
-        long actual = Metadata.generacionActual(dir, Metadata.leer(dir));
+        Metadata.Catalogo cat = Metadata.leer(dir);
+        long actual = Metadata.generacionActual(dir, cat);
         RandomAccessFile raf = new RandomAccessFile(Metadata.rutaIndice(dir).toFile(), "r");
         try {
             byte[] cab = new byte[Formato.TAM_CAB_INDICE];
@@ -47,10 +48,27 @@ final class Indice implements Closeable {
             if (Bytes.getLong(cab, 24) != actual) {
                 throw new IOException("El indice esta obsoleto (los datos fueron compactados). Ejecute 'index'.");
             }
+            // Solo se indexan registros activos y no existe insercion: si los activos no coinciden con las
+            // entradas, hubo eliminaciones logicas despues del ultimo INDEX y el indice apunta a eliminados.
+            long activos = cat.totalRegistros() - cat.totalEliminados();
+            if (n != activos) {
+                throw new IOException("El indice no refleja las eliminaciones posteriores al ultimo INDEX (" + n
+                        + " entradas, " + activos + " registros activos). Ejecute 'index'.");
+            }
             return new Indice(raf, campo, n);
         } catch (IOException e) {
             raf.close();
             throw e;
+        }
+    }
+
+    /** null si el indice existe, es valido y esta vigente; si no, el motivo. */
+    static String problema(Path dir) {
+        try {
+            abrir(dir, Formato.CAMPO_ID).close();
+            return null;
+        } catch (IOException e) {
+            return e.getMessage();
         }
     }
 

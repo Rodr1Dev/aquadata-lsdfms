@@ -46,6 +46,8 @@ final class ServidorWeb {
 
     private final Path dir, resultados, web, dirBenchmark;
     private final String host, token, entorno;
+    /** Nombres aceptados en la cabecera Host (defensa contra DNS rebinding): loopback mas AQUADATA_HOSTS. */
+    private final java.util.Set<String> hostsPermitidos;
     private final java.util.ArrayDeque<double[]> historialCpu = new java.util.ArrayDeque<>();
     private final int puerto;
     private final Operaciones ops;
@@ -72,16 +74,23 @@ final class ServidorWeb {
         Object leer() throws Exception;
     }
 
-    private ServidorWeb(Path dir, Map<String, String> o) {
+    private ServidorWeb(Path dir, Map<String, String> o, String token) {
         this.dir = dir;
         this.host = o.getOrDefault("host", env("AQUADATA_HOST", "127.0.0.1"));
         this.puerto = Integer.parseInt(o.getOrDefault("puerto", env("AQUADATA_PORT", "8080")));
         this.resultados = Paths.get(o.getOrDefault("resultados", env("AQUADATA_RESULTADOS", "resultados")));
         this.web = Paths.get(o.getOrDefault("web", env("AQUADATA_WEB", "web"))).toAbsolutePath().normalize();
-        this.token = env("AQUADATA_TOKEN", null);
+        this.token = token;
+        if (token != null && !token.matches("[A-Za-z0-9_-]{16,}")) {
+            throw new IllegalArgumentException("AQUADATA_TOKEN debe tener al menos 16 caracteres [A-Za-z0-9_-]");
+        }
+        this.hostsPermitidos = new java.util.HashSet<>(List.of("127.0.0.1", "localhost", "[::1]"));
+        for (String h : env("AQUADATA_HOSTS", "").split(",")) {
+            if (!h.isBlank()) hostsPermitidos.add(h.trim().toLowerCase());
+        }
         this.entorno = env("AQUADATA_ENTORNO", null);
         String bench = env("AQUADATA_BENCH_DIR", null);
-        this.dirBenchmark = bench == null ? null : Paths.get(bench);
+        this.dirBenchmark = bench == null ? null : validarDirBenchmark(Paths.get(bench), dir, resultados, web);
         this.ops = new Operaciones(resultados);
     }
 
@@ -91,17 +100,38 @@ final class ServidorWeb {
     }
 
     static HttpServer iniciar(Path dir, Map<String, String> o) throws Exception {
-        ServidorWeb s = new ServidorWeb(dir, o);
+        return iniciar(dir, o, env("AQUADATA_TOKEN", null));
+    }
+
+    /** El token solo llega por variable de entorno (no por argumentos, que se ven en la lista de procesos). */
+    static HttpServer iniciar(Path dir, Map<String, String> o, String token) throws Exception {
+        ServidorWeb s = new ServidorWeb(dir, o, token);
         if (s.token == null && !esLoopback(s.host)) {
             throw new IllegalArgumentException("Para escuchar en " + s.host + " defina AQUADATA_TOKEN: las operaciones"
                     + " (PACK, purga, generar) modifican el repositorio y no pueden quedar abiertas en la red");
         }
-        Files.createDirectories(dir);
-        if (!Files.isDirectory(s.web)) throw new IOException("No existe la carpeta de la interfaz: " + s.web);
-        if (Files.exists(dir.resolve(Metadata.ARCHIVO)) || Files.exists(Metadata.rutaDatos(dir, 1))) {
-            for (String l : Recuperador.recuperar(dir)) Consola.log("ARRANQUE: %s", l);
+        if (!esLoopback(s.host) && s.hostsPermitidos.size() == 3) {
+            Consola.log("AVISO: escuchando en %s sin AQUADATA_HOSTS solo se aceptan peticiones dirigidas a localhost;"
+                    + " defina AQUADATA_HOSTS con el nombre o la IP publica para acceder desde la red", s.host);
         }
-        HttpServer http = HttpServer.create(new InetSocketAddress(s.host, s.puerto), 64);
+        if (!Files.isDirectory(s.web)) throw new IOException("No existe la carpeta de la interfaz: " + s.web);
+        java.nio.channels.FileChannel bloqueo = Metadata.bloquear(dir);
+        if (Files.exists(dir.resolve(Metadata.ARCHIVO)) || Files.exists(Metadata.rutaDatos(dir, 1))) {
+            try {
+                for (String l : Recuperador.recuperar(dir)) Consola.log("ARRANQUE: %s", l);
+            } catch (IOException e) {
+                // El servidor arranca igual: desde la interfaz se puede regenerar o reintentar la recuperacion.
+                Consola.log("ARRANQUE: recuperacion fallida: %s", e.getMessage());
+            }
+        }
+        HttpServer http;
+        try {
+            http = HttpServer.create(new InetSocketAddress(s.host, s.puerto), 64);
+        } catch (IOException e) {
+            bloqueo.close();
+            throw e;
+        }
+        BLOQUEOS.put(http, bloqueo);
         AtomicInteger n = new AtomicInteger();
         http.setExecutor(Executors.newFixedThreadPool(8, r -> {
             Thread t = new Thread(r, "http-" + n.incrementAndGet());
@@ -116,6 +146,16 @@ final class ServidorWeb {
                 http.getAddress().getPort(), dir.toAbsolutePath(), s.resultados.toAbsolutePath(), s.web,
                 s.token != null ? ", operaciones protegidas con AQUADATA_TOKEN" : "");
         return http;
+    }
+
+    /** El bloqueo del repositorio vive mientras viva el servidor; se guarda aqui para poder liberarlo al detenerlo. */
+    private static final Map<HttpServer, java.nio.channels.FileChannel> BLOQUEOS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    static void detener(HttpServer http) throws IOException {
+        http.stop(0);
+        java.nio.channels.FileChannel bloqueo = BLOQUEOS.remove(http);
+        if (bloqueo != null) bloqueo.close();
     }
 
     // ------------------------------------------------------------------ enrutamiento
@@ -242,9 +282,11 @@ final class ServidorWeb {
             repo.put("bytesRelleno", c.relleno());
             repo.put("bytesEliminados", c.bytesEliminados());
             repo.put("anchoRanura", c.archivos.isEmpty() ? Formato.ANCHO_RANURA : c.archivos.get(0).ancho);
-            repo.put("tamanoIndice", c.tamanoIndice());
+            repo.put("tamanoIndice", Metadata.existeIndice(dir) ? c.tamanoIndice() : 0);
             repo.put("generacionDatos", gen);
-            repo.put("indiceVigente", !c.indices.isEmpty() && c.indices.get(0).generacion == gen);
+            String problema = Indice.problema(dir);
+            repo.put("indiceVigente", problema == null);
+            repo.put("problemaIndice", problema);
         }
         return Json.obj("aplicacion", "AquaData LSDFMS", "version", "2.0", "formato", Formato.VERSION, "repositorio",
                 repo,
@@ -400,10 +442,13 @@ final class ServidorWeb {
         Metadata.Catalogo c = catalogo();
         long gen = c == null ? 0 : generacionDatos(c);
         List<Object> lista = new ArrayList<>();
-        boolean completos = c != null && !c.indices.isEmpty();
+        // El catalogo describe el indice que habia al grabarse; la vigencia se comprueba sobre indice.idx.
+        String problema = c == null ? "No hay repositorio" : Indice.problema(dir);
+        boolean existe = c != null && Metadata.existeIndice(dir);
+        boolean completos = c != null && !c.indices.isEmpty() && problema == null;
         for (int i = 0; i < Formato.CAMPOS.length; i++) {
-            Metadata.InfoIndice ii = c == null || c.indices.size() <= i ? null : c.indices.get(i);
-            boolean actualizado = ii != null && ii.generacion == gen;
+            Metadata.InfoIndice ii = !existe || c.indices.size() <= i ? null : c.indices.get(i);
+            boolean actualizado = ii != null && problema == null;
             completos &= actualizado;
             lista.add(Json.obj("campo", Formato.CAMPOS[i], "archivo", Metadata.INDICE, "tipo", PROPOSITO[i][0],
                     "proposito", PROPOSITO[i][1], "hilo", "indice-" + Formato.CAMPOS[i], "construido", ii != null,
@@ -411,8 +456,8 @@ final class ServidorWeb {
                     "tamano", ii == null ? 0 : ii.tamano, "generacion", ii == null ? null : ii.generacion));
         }
         return Json.obj("generacionDatos", gen, "archivo", Metadata.INDICE, "tamanoArchivo",
-                c == null ? 0 : c.tamanoIndice(),
-                "indices", lista, "completos", completos);
+                existe ? c.tamanoIndice() : 0,
+                "indices", lista, "completos", completos, "problema", problema);
     }
 
     private Map<String, Object> consultar(Map<String, String> q) throws IOException {
@@ -506,8 +551,7 @@ final class ServidorWeb {
     }
 
     private boolean indiceVigente() throws IOException {
-        Metadata.Catalogo c = catalogo();
-        return c != null && !c.indices.isEmpty() && c.indices.get(0).generacion == Metadata.generacionActual(dir, c);
+        return catalogo() != null && Indice.problema(dir) == null;
     }
 
     private Map<String, Object> benchmark() throws IOException {
@@ -560,7 +604,7 @@ final class ServidorWeb {
 
     private Map<String, Object> entornoJson() {
         Runtime rt = Runtime.getRuntime();
-        return Json.obj("host", PruebaE2E.host(), "nucleos", NUCLEOS,
+        return Json.obj("host", PruebaE2E.host(), "nucleos", NUCLEOS, "maxHilos", Main.MAX_HILOS,
                 "nucleosFisicos", CPU[1] == null ? null : Integer.parseInt(CPU[1]), "cpu", CPU[0],
                 "java", System.getProperty("java.version"),
                 "so", System.getProperty("os.name") + " " + System.getProperty("os.version"),
@@ -705,14 +749,16 @@ final class ServidorWeb {
      * local con el puerto del servidor.
      */
     private void exigirHostLocal(HttpExchange ex) {
-        if (token != null) return;
         String h = ex.getRequestHeaders().getFirst("Host");
-        if (h == null || !hostLocalPermitido(h)) throw new ErrorHttp(421, "Host no permitido: " + h);
+        if (h == null || !hostPermitido(h)) throw new ErrorHttp(421, "Host no permitido: " + h);
     }
 
-    private boolean hostLocalPermitido(String h) {
-        int p = puertoReal;
-        return h.equals("127.0.0.1:" + p) || h.equals("localhost:" + p) || h.equals("[::1]:" + p);
+    /** Compara solo el nombre (sin puerto): un ataque de DNS rebinding llega con el nombre del atacante. */
+    private boolean hostPermitido(String h) {
+        String nombre = h.toLowerCase();
+        int dosPuntos = nombre.lastIndexOf(':');
+        if (dosPuntos > nombre.lastIndexOf(']')) nombre = nombre.substring(0, dosPuntos);
+        return hostsPermitidos.contains(nombre);
     }
 
     private static boolean esLoopback(String host) {
@@ -733,8 +779,7 @@ final class ServidorWeb {
         String origen = ex.getRequestHeaders().getFirst("Origin");
         if (origen != null) {
             String hostOrigen = origen.replaceFirst("^https?://", "");
-            boolean valido = token == null ? hostLocalPermitido(hostOrigen)
-                    : hostOrigen.equals(ex.getRequestHeaders().getFirst("Host"));
+            boolean valido = hostPermitido(hostOrigen) && hostOrigen.equals(ex.getRequestHeaders().getFirst("Host"));
             if (!valido) throw new ErrorHttp(403, "Origen no permitido: " + origen);
         }
         if (token != null) {
@@ -758,7 +803,7 @@ final class ServidorWeb {
         Map<String, Object> b = (Map<String, Object>) cuerpo;
         String tipo = String.valueOf(b.getOrDefault("tipo", "")).toLowerCase();
         // En benchmark "hilos" es una lista ("1,2,4"); se valida en su propio caso.
-        int hilos = tipo.equals("benchmark") ? NUCLEOS : (int) num(b, "hilos", NUCLEOS, 1, 256);
+        int hilos = tipo.equals("benchmark") ? NUCLEOS : (int) num(b, "hilos", NUCLEOS, 1, Main.MAX_HILOS);
         boolean confirmado = Boolean.TRUE.equals(b.get("confirmar"));
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("hilos", hilos);
@@ -827,9 +872,11 @@ final class ServidorWeb {
                 confirmar(confirmado, "La purga marca registros como eliminados");
                 trabajo = () -> {
                     long[] t = Eliminador.purgar(dir, hilos, cri, v, true);
-                    return new Object[] {String.format("PURGAR %s=%s: %,d registros marcados (%s de ranuras por recuperar con PACK)",
-                            Eliminador.CRITERIOS[cri], valor, t[0], Consola.mb(t[2])),
-                        Operaciones.metricas("marcados", t[0], "bytesUtiles", t[1], "bytesRanuras", t[2])};
+                    return new Object[] {String.format("PURGAR %s=%s: %,d registros marcados (%s de ranuras por recuperar con PACK);"
+                            + " índice reconstruido sin ellos en %,d ms", Eliminador.CRITERIOS[cri], valor, t[0],
+                            Consola.mb(t[2]), t[3]),
+                        Operaciones.metricas("marcados", t[0], "bytesUtiles", t[1], "bytesRanuras", t[2],
+                                "msReindexacion", t[3])};
                 };
                 break;
             case "eliminar":
@@ -838,10 +885,11 @@ final class ServidorWeb {
                 params.put("id", id);
                 confirmar(confirmado, "Eliminar marca el registro como eliminado");
                 trabajo = () -> {
-                    int n = Eliminador.eliminarPorId(dir, id);
-                    if (n == 0) throw new IOException("No existe un registro activo con id " + id);
-                    return new Object[] {"ELIMINAR: registro " + id + " marcado (eliminación lógica)",
-                        Operaciones.metricas("marcados", n)};
+                    long[] e = Eliminador.eliminarPorId(dir, id, hilos, true);
+                    if (e[0] == 0) throw new IOException("No existe un registro activo con id " + id);
+                    return new Object[] {String.format("ELIMINAR: registro %d marcado (eliminación lógica); índice"
+                            + " reconstruido sin él en %,d ms", id, e[1]),
+                        Operaciones.metricas("marcados", e[0], "msReindexacion", e[1])};
                 };
                 break;
             case "generar":
@@ -874,7 +922,6 @@ final class ServidorWeb {
                         ((List<?>) h).stream().map(String::valueOf).toList())
                         : h != null ? String.valueOf(h) : Main.listaHilos();
                 int[] arr = Main.parsear(lista);
-                for (int x : arr) if (x < 1 || x > 256) throw new IllegalArgumentException("hilos fuera de rango: " + x);
                 int reps = (int) num(b, "repeticiones", 3, 1, 10);
                 params.put("hilos", lista);
                 params.put("repeticiones", reps);
@@ -882,7 +929,7 @@ final class ServidorWeb {
                 // Con AQUADATA_BENCH_DIR se mide sobre una copia (p. ej. en tmpfs): el repositorio no se toca y
                 // las consultas siguen disponibles mientras corre.
                 escritura = dirBenchmark == null;
-                if (dirBenchmark != null) params.put("copia", dirBenchmark.toAbsolutePath().toString());
+                if (dirBenchmark != null) params.put("copia", dirBenchmark.resolve(COPIA_BENCHMARK).toString());
                 trabajo = () -> {
                     Path donde = dirBenchmark == null ? dir : copiarRepositorio(dirBenchmark);
                     boolean eq;
@@ -920,14 +967,44 @@ final class ServidorWeb {
         return Json.obj("id", op.id, "tipo", op.tipo, "estado", op.estado);
     }
 
-    private Path copiarRepositorio(Path destino) throws IOException {
+    /** Subcarpeta que el servidor crea dentro de AQUADATA_BENCH_DIR; solo ahi borra, y solo lo que copio. */
+    private static final String COPIA_BENCHMARK = "copia-benchmark", MARCA_COPIA = ".aquadata-benchmark";
+
+    /**
+     * La copia del benchmark se borra al terminar, asi que su carpeta no puede coincidir con el repositorio,
+     * los resultados o la interfaz, ni contenerlos o estar dentro de ellos.
+     */
+    static Path validarDirBenchmark(Path bench, Path... protegidas) {
+        Path b = bench.toAbsolutePath().normalize();
+        for (Path p : protegidas) {
+            Path q = p.toAbsolutePath().normalize();
+            if (b.startsWith(q) || q.startsWith(b)) {
+                throw new IllegalArgumentException("AQUADATA_BENCH_DIR (" + b + ") no puede coincidir con " + q
+                        + ", contenerla ni estar dentro de ella: la copia del benchmark se borra al terminar");
+            }
+        }
+        return b;
+    }
+
+    private Path copiarRepositorio(Path base) throws IOException {
         Metadata.Catalogo c = Metadata.leer(dir);
+        Path destino = base.resolve(COPIA_BENCHMARK);
+        if (Files.isDirectory(destino) && !Files.exists(destino.resolve(MARCA_COPIA))) {
+            try (var s = Files.list(destino)) {
+                if (s.findAny().isPresent()) {
+                    throw new IOException(destino + " existe, no está vacía y no la creó AquaData: no se usa para"
+                            + " la copia del benchmark");
+                }
+            }
+        }
         long libre = Files.createDirectories(destino).toFile().getUsableSpace();
         if (c.tamanoDatos() > libre * 0.8) {
             throw new IOException("No hay espacio para la copia del benchmark en " + destino + ": se necesitan "
                     + Consola.mb(c.tamanoDatos()) + " y hay " + Consola.mb(libre));
         }
-        borrarCopia(destino);
+        borrarCopia(base);
+        Files.createDirectories(destino);
+        Files.writeString(destino.resolve(MARCA_COPIA), "copia temporal del benchmark de AquaData\n");
         Consola.log("Copiando el repositorio a %s (%s) para medir sin tocar los datos principales",
                 destino.toAbsolutePath(), Benchmark.almacenamiento(destino));
         for (int i = 1; i <= c.archivos.size(); i++) {
@@ -937,11 +1014,31 @@ final class ServidorWeb {
         return destino;
     }
 
-    private static void borrarCopia(Path d) throws IOException {
-        if (!Files.isDirectory(d)) return;
+    /** Borra solo los archivos que generan la copia y el benchmark; cualquier otro queda y se informa. */
+    private static void borrarCopia(Path base) throws IOException {
+        Path d = base.resolve(COPIA_BENCHMARK);
+        if (!Files.exists(d.resolve(MARCA_COPIA))) return;
+        Indexador.borrarDirectorio(d.resolve(Indexador.DIR_RUNS));
+        List<String> ajenos = new ArrayList<>();
         try (var s = Files.list(d)) {
-            for (Path p : (Iterable<Path>) s::iterator) Files.delete(p);
+            for (Path p : (Iterable<Path>) s::iterator) {
+                String n = p.getFileName().toString();
+                if (n.matches("F\\d{3}\\.dat(\\.tmp)?") || n.equals(Metadata.ARCHIVO)
+                        || n.equals(Metadata.ARCHIVO + ".tmp") || n.equals(Metadata.INDICE)
+                        || n.equals(Metadata.INDICE + ".tmp")
+                        || n.startsWith(Compactador.JOURNAL)) {
+                    Files.delete(p);
+                } else if (!n.equals(MARCA_COPIA)) {
+                    ajenos.add(n);
+                }
+            }
         }
+        if (!ajenos.isEmpty()) {
+            Consola.log("La copia del benchmark en %s conserva archivos que no creó: %s", d, ajenos);
+            return;
+        }
+        Files.delete(d.resolve(MARCA_COPIA));
+        Files.delete(d);
     }
 
     private void exigirRepositorio() throws IOException {

@@ -33,6 +33,7 @@ final class LectorSecuencial implements Closeable {
     private int fin = 0;          // bytes validos en el buffer
     private int sucioIni = -1;    // rango del buffer modificado (marcas de eliminacion)
     private int sucioFin = -1;
+    private boolean marcasGrabadas;
 
     LectorSecuencial(Path ruta, String modo, CabeceraArchivo cab) throws IOException {
         this(ruta, modo, cab, 0, cab.totalRegistros);
@@ -97,6 +98,7 @@ final class LectorSecuencial implements Closeable {
         if (sucioIni < 0) return;
         raf.seek(base + sucioIni);
         raf.write(buf, sucioIni, sucioFin - sucioIni);
+        marcasGrabadas = true;
         sucioIni = -1;
         sucioFin = -1;
     }
@@ -105,6 +107,9 @@ final class LectorSecuencial implements Closeable {
     public void close() throws IOException {
         try {
             grabarMarcas();
+            // Las marcas deben llegar al disco antes de que el llamador actualice la cabecera: si el proceso se
+            // corta entre ambas escrituras, Recuperador recuenta las marcas reales y corrige la cabecera.
+            if (marcasGrabadas) raf.getFD().sync();
         } finally {
             raf.close();
         }

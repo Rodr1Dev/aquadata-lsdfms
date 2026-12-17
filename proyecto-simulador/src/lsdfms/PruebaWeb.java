@@ -70,7 +70,7 @@ final class PruebaWeb {
             fallos++;
             linea("EXCEPCION: %s", e);
         } finally {
-            http.stop(0);
+            ServidorWeb.detener(http);
         }
         boolean ok = fallos == 0;
         linea("------------------------------------------------------------------------------");
