@@ -12,6 +12,17 @@ EnvironmentFile=/etc/aquadata.env
 ExecStart=/usr/bin/java $AQUADATA_JAVA_OPTS -cp /opt/aquadata/out lsdfms.Main servidor-web --web /opt/aquadata/web
 Restart=on-failure
 RestartSec=5
+# Endurecimiento: el proceso solo escribe en sus datos y en tmpfs (copia del benchmark).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/aquadata
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
 # Al arrancar, el servidor ejecuta Recuperador: completa un PACK interrumpido o borra temporales huerfanos.
 
 [Install]

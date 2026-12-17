@@ -6,7 +6,10 @@
 #   deploy/desplegar.sh evidencia usuario@host [clave_ssh]
 #
 # Variables opcionales:
-#   AQUADATA_TOKEN    token de operaciones (si falta, se genera uno en el servidor la primera vez)
+#   AQUADATA_TOKEN    token de operaciones, 16+ caracteres [A-Za-z0-9_-] (si falta, se genera
+#                     uno en el servidor la primera vez)
+#   AQUADATA_HOSTS    nombres o IP con que se accede a la interfaz (por defecto, el host SSH)
+#   EVIDENCIA_CONFIRMADA=si  evita la pregunta antes de la evidencia, que regenera el repositorio
 #   AQUADATA_ENTORNO  texto que la interfaz muestra como entorno (p. ej. "DigitalOcean, NYC3, 2 vCPU")
 #   AQUADATA_PORT     puerto publico (8080 por defecto)
 #   E2E_ARCHIVOS / E2E_MB   tamano de la E2E remota (5 x 64 MB por defecto)
@@ -39,11 +42,20 @@ if [[ ! "$PUERTO" =~ ^[0-9]+$ ]] || [[ "$ENTORNO" =~ $PROHIBIDOS ]] || [[ "$ENTO
   echo "AQUADATA_PORT debe ser numerico; AQUADATA_ENTORNO no admite comillas, barras invertidas, \$, \` ni saltos de linea"
   exit 1
 fi
+if [[ -n "${AQUADATA_TOKEN:-}" && ! "$AQUADATA_TOKEN" =~ ^[A-Za-z0-9_-]{16,}$ ]]; then
+  echo "AQUADATA_TOKEN debe tener al menos 16 caracteres [A-Za-z0-9_-]"
+  exit 1
+fi
 cd "$(dirname "$0")/.."
 
 SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=15)
 if [[ -n "$CLAVE" ]]; then SSH_OPTS+=(-i "$CLAVE"); fi
 HOST="${DESTINO#*@}"
+HOSTS="${AQUADATA_HOSTS:-$HOST}"
+if [[ ! "$HOSTS" =~ ^[A-Za-z0-9.:,_-]+$ ]]; then
+  echo "AQUADATA_HOSTS solo admite nombres o IP separados por comas"
+  exit 1
+fi
 remoto() { ssh "${SSH_OPTS[@]}" "$DESTINO" "$@"; }
 
 instalar() {
@@ -55,9 +67,10 @@ instalar() {
   remoto 'sudo bash -s' <<'EOF'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-if ! command -v java >/dev/null || ! java -version 2>&1 | grep -q '"17'; then
+if ! command -v java >/dev/null || ! java -version 2>&1 | grep -q '"17' || ! command -v curl >/dev/null \
+    || ! command -v python3 >/dev/null; then
   apt-get update -q
-  apt-get install -y -q openjdk-17-jre-headless curl
+  apt-get install -y -q openjdk-17-jre-headless curl python3
 fi
 id aquadata >/dev/null 2>&1 || useradd --system --home /opt/aquadata --shell /usr/sbin/nologin aquadata
 mkdir -p /opt/aquadata /var/lib/aquadata/datos /var/lib/aquadata/resultados
@@ -70,13 +83,19 @@ EOF
 
   echo "== Configurando el servicio =="
   {
-    printf 'TOKEN_DADO=%q\nENTORNO=%q\nPUERTO=%q\nMODO=%q\n' "${AQUADATA_TOKEN:-}" "$ENTORNO" "$PUERTO" "$MODO"
+    printf 'TOKEN_DADO=%q\nENTORNO=%q\nPUERTO=%q\nMODO=%q\nHOSTS=%q\n' "${AQUADATA_TOKEN:-}" "$ENTORNO" "$PUERTO" \
+      "$MODO" "$HOSTS"
     cat <<'EOF'
 set -euo pipefail
 # El archivo se regenera en cada instalacion para que la direccion de escucha siempre
 # corresponda al modo pedido; solo se conserva el token existente.
 TOKEN_ACTUAL="$(sed -n 's/^AQUADATA_TOKEN=//p' /etc/aquadata.env 2>/dev/null || true)"
 TOKEN="${TOKEN_DADO:-${TOKEN_ACTUAL:-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')}}"
+# El archivo lo leen systemd y operacion.sh: un token con otros caracteres podria romperlo.
+if [[ ! "$TOKEN" =~ ^[A-Za-z0-9_-]{16,}$ ]]; then
+  echo "El token de /etc/aquadata.env no cumple [A-Za-z0-9_-]{16,}; defina AQUADATA_TOKEN y reinstale"
+  exit 1
+fi
 if [[ "$MODO" == "compartido" ]]; then ESCUCHA=127.0.0.1; OPCIONES="-Xmx384m"; BENCH=""; else ESCUCHA=0.0.0.0; OPCIONES="-XX:MaxRAMPercentage=70"; BENCH=/dev/shm/aquadata-bench; fi
 (
   umask 077
@@ -85,6 +104,8 @@ if [[ "$MODO" == "compartido" ]]; then ESCUCHA=127.0.0.1; OPCIONES="-Xmx384m"; B
     "$ESCUCHA" "$PUERTO" "$ENTORNO" "$TOKEN" "$OPCIONES" >> /etc/aquadata.env.nuevo
   # En modo dedicado el benchmark de la API corre sobre una copia en memoria (tmpfs).
   if [[ -n "$BENCH" ]]; then printf 'AQUADATA_BENCH_DIR=%s\n' "$BENCH" >> /etc/aquadata.env.nuevo; fi
+  # Nombres aceptados en la cabecera Host (el servidor rechaza los demas: defensa contra DNS rebinding).
+  if [[ "$ESCUCHA" != "127.0.0.1" ]]; then printf 'AQUADATA_HOSTS=%s\n' "$HOSTS" >> /etc/aquadata.env.nuevo; fi
   mv /etc/aquadata.env.nuevo /etc/aquadata.env
 )
 [[ -z "$TOKEN_ACTUAL" ]] && echo "Token de operaciones guardado en /etc/aquadata.env (sudo cat /etc/aquadata.env)"
@@ -147,6 +168,15 @@ operacion() {
 }
 
 evidencia() {
+  # Las operaciones de evidencia regeneran, purgan y compactan el repositorio del servidor.
+  if [[ "${EVIDENCIA_CONFIRMADA:-}" != "si" ]]; then
+    if [[ ! -t 0 ]]; then
+      echo "La evidencia reemplaza el repositorio de $HOST; defina EVIDENCIA_CONFIRMADA=si para continuar"
+      exit 1
+    fi
+    read -r -p "La evidencia reemplaza el repositorio de $HOST (se restaura uno nuevo al final). Continuar? [s/N] " r
+    [[ "$r" == "s" || "$r" == "S" ]] || exit 1
+  fi
   local salida="resultados/cloud"
   mkdir -p "$salida"
   local informe="$salida/evidencia_cloud.txt"
@@ -164,7 +194,7 @@ evidencia() {
         | grep -o "\"\(location\|vmSize\|storageAccountType\)\":\"[^\"]*\"" | sort -u \
       || echo "  no disponible"'
     echo
-    echo "== Servicio (modo $MODO; sin token, solo lectura) =="
+    echo "== Servicio (modo $MODO; lecturas publicas sin token) =="
     leer /health; echo
     leer /api/config | sed -E 's/.*"entorno":(\{[^}]*\}).*/entorno: \1/'
     echo
@@ -205,10 +235,16 @@ evidencia() {
     # El benchmark de la API ya corrio sobre una copia en tmpfs. Como contraste se mide lo mismo
     # en el disco administrado de la VM, donde la escritura sincronizada limita el speedup.
     echo "== Benchmark con los datos en el disco de la VM (contraste) ==" | tee -a "$informe"
-    remoto "cd /opt/aquadata && D=/var/lib/aquadata/datos_bench_disco && sudo -u aquadata java -cp out lsdfms.Main generar --dir \$D \
-      --archivos 8 --mb 64 > /dev/null && sudo -u aquadata java -cp out lsdfms.Main benchmark --dir \$D --hilos 1,2,\$(nproc) \
-      --repeticiones 3 --csv /tmp/benchmark_disco.csv | grep -E 'HILOS|^  [0-9]+ +\\||Equivalencia'; sudo rm -rf \$D; cat /tmp/benchmark_disco.csv" \
-      > "$salida/benchmark_cloud_disco.log"
+    # Mismo dataset que el benchmark en tmpfs: copia del repositorio despues de PACK (la copia solo lee).
+    remoto 'set -euo pipefail
+      cd /opt/aquadata
+      D="$(sudo -u aquadata mktemp -d /var/lib/aquadata/bench_disco.XXXXXX)"
+      CSV="$(sudo -u aquadata mktemp /var/lib/aquadata/bench_disco.XXXXXX.csv)"
+      trap "sudo rm -rf \"$D\" \"$CSV\"" EXIT
+      sudo -u aquadata cp /var/lib/aquadata/datos/F*.dat /var/lib/aquadata/datos/metadata.cat "$D"/
+      sudo -u aquadata java -cp out lsdfms.Main benchmark --dir "$D" --hilos "1,2,$(nproc)" --repeticiones 3 \
+        --csv "$CSV" | grep -E "HILOS|^  [0-9]+ +\||Equivalencia"
+      cat "$CSV"' > "$salida/benchmark_cloud_disco.log"
     grep -v '^hilos,\|^[0-9]*,' "$salida/benchmark_cloud_disco.log" | tee -a "$informe"
     grep '^hilos,\|^[0-9]*,' "$salida/benchmark_cloud_disco.log" > "$salida/benchmark_cloud_disco.csv"
     rm -f "$salida/benchmark_cloud_disco.log"
@@ -223,7 +259,12 @@ evidencia() {
   operacion '{"tipo":"index"}' | tee -a "$informe"
   grep -E '^RESULTADO' "$salida/e2e_aquadata_cloud.txt" | tee -a "$informe"
   rm -f "$salida/sha256.txt"
-  (cd "$salida" && sha256sum e2e_aquadata_cloud.txt evidencia_cloud.txt historial_cloud.jsonl ./*.csv) | tee "$salida/sha256.txt"
+  # En modo compartido no hay benchmark: sin nullglob, ./*.csv sin coincidencias aborta el script.
+  (
+    cd "$salida"
+    shopt -s nullglob
+    sha256sum e2e_aquadata_cloud.txt evidencia_cloud.txt historial_cloud.jsonl ./*.csv
+  ) | tee "$salida/sha256.txt"
 }
 
 case "$ACCION" in
