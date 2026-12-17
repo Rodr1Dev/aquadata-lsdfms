@@ -24,7 +24,7 @@ Los valores son sintéticos pero no aleatorios sueltos: siguen el gradiente agua
 | Indicación | Implementación |
 |---|---|
 | Caso real, datos con sentido, no un TXT | Bitácora del Rímac en archivos binarios con cabecera y esquema |
-| Varios componentes F1..Fn en disco | `F001.dat … Fnnn.dat`; probado con 1 GB (8 × 128 MB); el generador admite hasta 999 archivos |
+| Varios componentes F1..Fn en disco | `F001.dat … Fnnn.dat`; benchmark con 1 GB (8 × 128 MB) y ciclo completo con 20,6 GB (20 × 1 GB); el generador admite hasta 999 archivos |
 | Acceso directo (RAF) | `RandomAccessFile` con `seek`; ranura i en `80 + (i-1)·W` |
 | "Tiene que haber desperdicio de memoria; se trabaja con el máximo de los registros" | Ranuras de ancho fijo W = 248 bytes, el máximo del esquema; el relleno (~50 %) se mide y se muestra |
 | Metadata | `metadata.cat` (esquema, archivos, relleno, índice), escritura atómica, reconstrucción |
@@ -41,7 +41,7 @@ Cada archivo tiene una cabecera de 80 bytes (número de archivo, generación, an
 
 Partimos de un formato empaquetado (registro tras registro, sin huecos). Lo cambiamos por las ranuras por tres razones. Primero, es lo que pidió el profesor y lo que hacen `Create_RAF` y `Demo_RAF2`. Segundo, con ranuras fijas la posición de cualquier registro se calcula, y eso permite partir un mismo archivo entre varios hilos: el tramo de ranuras [a, b) empieza en `80 + a·W` y se lee sin tocar lo anterior. Con el formato empaquetado solo se podía repartir por archivo completo, y con pocos archivos sobraban hilos. Tercero, una referencia que no cae en el inicio de una ranura se detecta de inmediato.
 
-El precio es el relleno: en un repositorio de 1 059 MB, 537 MB son relleno (50,7 %). La interfaz lo muestra junto al espacio ocupado por registros eliminados, que es lo que PACK recupera.
+El precio es el relleno: en el repositorio de benchmark (1 059,3 MB, 4 478 931 registros), 526,3 MB son relleno (49,7 %). La interfaz lo muestra junto al espacio ocupado por registros eliminados, que es lo que PACK recupera.
 
 ## 5. INDEX(): diseño paralelo
 
@@ -53,13 +53,19 @@ La construcción es un ordenamiento externo en dos fases:
 
 **Fase 2 — paralelismo funcional.** Se lanzan cinco hilos con nombre: `indice-id`, `indice-estacion`, `indice-parametro`, `indice-fecha` e `indice-cuenca`. Cada uno fusiona los runs de su campo con un montículo propio (mezcla de k vías) y escribe su columna en el mismo archivo `indice.idx.tmp`. Como el tamaño de cada columna se conoce al terminar la fase 1, las regiones están calculadas de antemano y no se solapan; cada hilo abre su propio `RandomAccessFile`, de modo que no hace falta sincronizar escrituras.
 
+**Fusión acotada.** Cada hilo de la fase 2 abre como mucho 64 runs a la vez. Con más tramos (a partir de unos 4 GB de datos) fusiona por niveles: grupos de 64 runs pasan a un run intermedio hasta que quedan 64 o menos, y recién entonces escribe su columna. Sin esto, con 20 GB cada hilo abriría unos 350 archivos a la vez, unos 1 750 entre los cinco, por encima del límite habitual de 1 024 descriptores en Linux. La E2E fuerza la fusión por niveles con un límite de 2 y comprueba que el índice es idéntico al serial.
+
 **Coordinación y errores.** `PoolHilos` crea los hilos a mano (sin `ExecutorService`). Si una tarea falla, se vacía la cola, se espera a los demás hilos y la excepción sube al coordinador; el índice anterior no se toca porque el nuevo se escribe en un temporal y solo al final, tras comprobar que cada columna tiene N entradas, se reemplaza de forma atómica.
 
 **Referencia serial.** Con un hilo todo se ejecuta en secuencia. Como las columnas quedan ordenadas por (clave, ubicación), el archivo serial y el paralelo son idénticos byte a byte; el benchmark y la E2E lo comprueban con SHA-256.
 
 ## 6. Eliminación lógica, PACK() y recuperación
 
-La purga recorre los archivos en paralelo (un hilo por archivo) y cambia el byte de marca de los registros que cumplen el criterio: estación dada de baja, parámetro invalidado, nivel o antigüedad. Las fichas de estación nunca se purgan. Cada hilo actualiza solo la cabecera de su archivo.
+La purga recorre los archivos en paralelo (un hilo por archivo) y cambia el byte de marca de los registros que cumplen el criterio: estación dada de baja, parámetro invalidado, nivel o antigüedad. Las fichas de estación nunca se purgan. Cada hilo vuelca las marcas, hace `fsync` y solo entonces actualiza la cabecera de su archivo (otro `fsync`).
+
+Al terminar, la purga y la baja de un id reconstruyen el índice. El índice contiene solo registros activos; como no hay inserción, si sus entradas no coinciden con los activos del catálogo es que hubo eliminaciones después del último INDEX, y se trata como no vigente. Con este contrato `verificar`, la búsqueda por consola, el servidor de consultas y la API devuelven lo mismo entre la purga y el PACK. Una primera versión dejaba el índice apuntando a los marcados hasta el PACK y cada ruta los trataba distinto: la API los filtraba, la consola los mostraba y `verificar` declaraba el repositorio inconsistente. La auditoría lo detectó y se corrigió así.
+
+Si el proceso muere entre el volcado de marcas y la cabecera, la recuperación recuenta las marcas reales de cada archivo, corrige la cabecera, reconstruye el catálogo y retira el índice desfasado. Un registro con campos imposibles (longitud, cadenas, estación) hace fallar la recuperación en lugar de declarar el repositorio coherente.
 
 PACK sigue un protocolo en cuatro pasos:
 
@@ -72,9 +78,9 @@ Si el proceso muere antes del journal, los originales siguen intactos y la recup
 
 ## 7. Consultas concurrentes
 
-El servidor de consultas reproduce el esquema de cola sincronizada visto en clase: varios clientes envían solicitudes (ficha por id o "qué se midió en esta ronda" por fecha) a una `ColaSincronizada`; los hilos servidores las resuelven contra el índice y dejan la respuesta en el buzón del cliente, sin respetar el orden de llegada. Cada respuesta se verifica leyendo el registro directamente del disco. En la E2E, 8 clientes × 120 consultas: 960 respuestas, 0 errores, 742 fuera de orden, latencia media del servidor 317 µs.
+El servidor de consultas reproduce el esquema de cola sincronizada visto en clase: varios clientes envían solicitudes (ficha por id o "qué se midió en esta ronda" por fecha) a una `ColaSincronizada`; los hilos servidores las resuelven contra el índice y dejan la respuesta en el buzón del cliente, sin respetar el orden de llegada. Cada respuesta se verifica leyendo el registro directamente del disco. En la E2E local (`resultados/e2e_aquadata.txt`), 8 clientes × 120 consultas: 960 respuestas, 0 errores, 778 fuera de orden, latencia media del servidor 683 µs (máximo 5 494 µs). Estos valores cambian en cada corrida según la carga de la máquina; el resultado estable es que todas las respuestas se verifican contra el disco.
 
-La interfaz web usa el pool de hilos del servidor HTTP del JDK para atender varias solicitudes a la vez (paralelismo implícito) y ejecuta las operaciones del LSDFMS en un hilo propio que usa `PoolHilos` (paralelismo explícito). Un candado de lectura/escritura impide que una consulta lea un archivo que PACK está reemplazando.
+La interfaz web usa el pool de hilos del servidor HTTP del JDK para atender varias solicitudes a la vez (paralelismo implícito) y ejecuta las operaciones del LSDFMS en un hilo propio que usa `PoolHilos` (paralelismo explícito). Un candado de lectura/escritura impide que una consulta lea un archivo que PACK está reemplazando. Entre procesos, el servidor toma al arrancar un bloqueo del sistema operativo sobre `.lsdfms.lock` y lo mantiene mientras vive; las operaciones de escritura por consola piden el mismo bloqueo y se niegan si otro proceso lo tiene. El servidor de consultas valida que haya al menos un cliente y un hilo servidor y, si un servidor falla, cierra los buzones para que ningún cliente quede esperando.
 
 ## 8. Resultados
 
@@ -88,12 +94,34 @@ Benchmark sobre 1 059 MB (8 archivos, 4 478 931 registros), Windows 11, Ryzen 7 
 | 8 | 832 ms | 370 ms | 462 ms | 2,57 | 553 ms | 2,96 | sí |
 | 16 | 924 ms | 379 ms | 545 ms | 2,31 | 943 ms | 1,74 | sí |
 
+La columna PACK mide la fase A (copiar las ranuras activas a temporales en paralelo); no incluye el reemplazo ni la reindexación, porque el benchmark no debe modificar el repositorio.
+
+Esta medición se hizo con el commit `a2fea75`, antes de las correcciones de la auditoría. Esas correcciones no cambian el código medido para este volumen: la fusión por niveles solo se activa con más de 64 runs por columna y aquí hay 24, y el resto de los cambios está en la eliminación, la recuperación, la API y el despliegue. Se intentó repetir el benchmark con el código corregido, pero después de la prueba de 20 GB el SSD quedó con la escritura degradada (198 MB/s con `fsync`, frente a 2,4 GB/s en reposo) y las corridas dieron tiempos de disco erráticos, con speedups imposibles; se descartaron. La equivalencia serial/paralelo sí se comprobó con el código corregido en la E2E y en la nube.
+
 Lectura de los números:
 
 - La fase 1 escala 3,7× con 8 hilos: es trabajo de CPU (extraer claves y ordenar) sobre tramos independientes. Con 16 ya no mejora, porque solo hay 24 tramos y la máquina tiene 8 núcleos físicos.
-- La fase 2 pasa de 784 ms a unos 400-450 ms y no mejora más: son cinco hilos como máximo (uno por índice) y su trabajo es sobre todo escribir y sincronizar 340 MB de índice, así que manda el ancho de banda del disco. Con 16 hilos empeora porque compite con más actividad de E/S y de recolección de memoria.
-- PACK es casi pura E/S (leer 1 GB y escribir otro tanto) con un hilo por archivo: llega a 2,96× con 8 hilos, uno por archivo. Con 16 hilos no hay más archivos que repartir y la corrida salió peor (943 ms), un resultado que varía entre ejecuciones porque depende del estado del SSD.
+- La fase 2 pasa de 784 ms a unos 400-450 ms y no mejora más: son cinco hilos como máximo (uno por índice; con 1 hilo pedido la fusión es serial) y su trabajo es sobre todo escribir y sincronizar 342 MB de índice, así que manda el ancho de banda del disco. Con 16 hilos empeora porque compite con más actividad de E/S y de recolección de memoria.
+- PACK es casi pura E/S (leer 1 GB y escribir otro tanto) con un hilo por archivo mientras haya hilos: llega a 2,96× con 8 hilos, uno por archivo. Con 16 hilos no hay más archivos que repartir y la corrida salió peor (943 ms), un resultado que varía entre ejecuciones porque depende del estado del SSD.
 - Por la ley de Amdahl, con una parte que no escala (escrituras al disco, fusión limitada a cinco hilos) el speedup total de INDEX queda en 2,6×; la eficiencia cae del 84 % con 2 hilos al 32 % con 8.
+
+### 8.1 Escala: ciclo completo con 20 GB
+
+El profesor mencionó 20 GB como ejemplo de volumen. Se ejecutó el ciclo completo con `deploy/escala.sh` sobre 20 archivos de 1 GB en la misma máquina (16 hilos, artefacto `resultados/escala_20gb.txt`):
+
+| Paso | Resultado | Tiempo |
+|---|---|---|
+| Generar | 89 215 753 registros, 21 100,5 MB (10 479 MB de relleno) | 131 s |
+| INDEX | 353 tramos; 5 columnas de 1 361 MB (índice de 6,8 GB); fusión por niveles | 263 s (fase 1: 76 s, fase 2: 187 s) |
+| Buscar por id | 1 coincidencia, 52 + 28 lecturas del índice (log₂ N = 26,4) | 4,6 ms |
+| Buscar estación 107 | 7 289 745 coincidencias contadas con dos búsquedas binarias | 15,5 ms |
+| Verificar | correcto, 0 errores | 12 s |
+| Purgar estación 103 | 7 243 125 marcados, con reindexación | 425 s (reindexación: 245 s) |
+| Verificar antes de PACK | correcto, 81 972 628 activos = entradas | 15 s |
+| PACK + reindexación | 1 713 MB recuperados (21 100,5 → 19 387,4 MB) | 441 s (PACK: 198 s) |
+| Verificar después de PACK | correcto, 0 errores | 14 s |
+
+La búsqueda sigue en milisegundos con 89 millones de entradas porque solo hace unas 27 lecturas por extremo. Los tiempos de INDEX y PACK los domina el disco: el índice y los runs suman unos 14 GB de escritura. No se midió speedup a esta escala; el objetivo era comprobar que el diseño por bloques y la fusión acotada funcionan con el volumen de referencia.
 
 ## 9. Despliegue en la nube
 
@@ -113,29 +141,29 @@ La suscripción de estudiante solo permite cinco regiones (westus, westus2, west
 
 Ejecutado en la VM con `deploy/desplegar.sh evidencia` (artefactos en `resultados/cloud/` con sus SHA-256):
 
-- generar 8 × 64 MB (2 236 710 registros, 529 MB) → INDEX (16 tramos, 5 hilos de índice) → purga de la estación RJ-03 (181 564 registros) → PACK con reindexación → verificación correcta (21 525 referencias) → benchmark 1, 2 y 4 hilos;
-- la E2E completa en la VM (5 × 64 MB, 4 hilos): **PASS**, incluidos los cortes de PACK en una JVM hija;
+- generar 8 × 64 MB (2 236 710 registros, 529 MB) → INDEX (16 tramos, 5 hilos de índice) → purga de la estación RJ-03 (181 564 registros, con reindexación) → PACK con reindexación → verificación correcta (21 525 referencias) → benchmark 1, 2 y 4 hilos;
+- la E2E completa en la VM (5 × 64 MB, 4 hilos, 41 comprobaciones): **PASS**, incluidos los cortes de PACK en una JVM hija, la purga cortada y el bloqueo entre procesos;
 - al terminar, el script regenera el repositorio completo (8 × 64 MB) y lo indexa, para que la interfaz no quede mostrando la estación purgada;
 - la interfaz servida desde Azure (capturas `06_cloud_inicio_azure.jpg` y `07_cloud_configuracion_azure.jpg`).
 
 El benchmark que se lanza desde la interfaz o la API en la VM trabaja sobre una copia del repositorio en memoria (`AQUADATA_BENCH_DIR=/dev/shm/aquadata-bench`, tmpfs). Así mide el paralelismo de CPU sin que el disco lo tape, y el repositorio principal queda intacto y disponible para consultas mientras corre. Resultado (`resultados/cloud/benchmark_cloud.csv`, 8 × 64 MB, mejor de 3):
 
-| Hilos | INDEX | Fase 1 | Fase 2 | Speedup | PACK | Speedup | Índice = serial |
+| Hilos | INDEX | Fase 1 | Fase 2 | Speedup | PACK (fase A) | Speedup | Índice = serial |
 |---|---|---|---|---|---|---|---|
-| 1 | 838 ms | 597 ms | 241 ms | 1,00 | 357 ms | 1,00 | sí |
-| 2 | 421 ms | 303 ms | 117 ms | 1,99 | 201 ms | 1,78 | sí |
-| 4 | 400 ms | 284 ms | 115 ms | 2,10 | 175 ms | 2,04 | sí |
+| 1 | 822 ms | 591 ms | 230 ms | 1,00 | 373 ms | 1,00 | sí |
+| 2 | 420 ms | 306 ms | 113 ms | 1,96 | 208 ms | 1,79 | sí |
+| 4 | 413 ms | 292 ms | 121 ms | 1,99 | 182 ms | 2,05 | sí |
 
-Con 2 hilos el speedup es casi ideal (99 % de eficiencia en INDEX). Pasar a 4 hilos apenas mejora porque la VM tiene solo 2 núcleos físicos: los otros 2 vCPU son hyperthreads que comparten unidades de ejecución. La interfaz muestra esta distinción ("4 hilos de CPU · 2 núcleos"), leída de `/proc/cpuinfo`.
+Con 2 hilos el speedup es casi ideal (98 % de eficiencia en INDEX). PACK usa 4 hilos para 8 archivos, así que cada hilo copia dos archivos. Pasar a 4 hilos apenas mejora porque la VM tiene solo 2 núcleos físicos: los otros 2 vCPU son hyperthreads que comparten unidades de ejecución. La interfaz muestra esta distinción ("4 hilos de CPU · 2 núcleos"), leída de `/proc/cpuinfo`.
 
-Como contraste, el mismo benchmark con los datos en el disco administrado de la VM (`resultados/cloud/benchmark_cloud_disco.csv`): la fase 1 de INDEX sigue escalando (644 → 493 → 470 ms), pero INDEX completo se queda en unos 2 s con cualquier número de hilos, porque la fase 2 termina sincronizando 157 MB de índice a un disco que escribe a unos 140 MB/s (medido con `dd ... conv=fdatasync`). PACK dio 16,8 s, 17,0 s y 3,2 s: el disco Premium P4 trabaja por créditos de ráfaga y su rendimiento cambia de una corrida a otra, así que esos tiempos miden el disco y no el algoritmo. Es la misma conclusión que en local: la parte limitada por E/S no escala con más hilos.
+Como contraste, el script de evidencia copia el mismo repositorio (después de PACK) al disco administrado de la VM y repite el benchmark ahí (`resultados/cloud/benchmark_cloud_disco.csv`). Ambos CSV tienen el mismo SHA-256 de índice (`993723…`), es decir, el mismo dataset; solo cambia dónde están los archivos. La fase 1 de INDEX sigue escalando (662 → 361 → 418 ms), pero INDEX completo queda en unos 1,8 s con cualquier número de hilos porque la fase 2 termina sincronizando 157 MiB de índice a un disco que escribe a unos 140 MB/s (medido con `dd ... conv=fdatasync`). La fase A de PACK queda en unos 2,9 s en las tres configuraciones por la misma razón. Es la conclusión de la corrida local: la parte limitada por E/S no escala con más hilos. (Una corrida anterior en disco había mezclado datasets distintos y mostrado un PACK de 5,19× por créditos de ráfaga del disco; la auditoría lo señaló y se rehízo con el mismo repositorio.)
 
 ## 10. Verificación
 
 | Prueba | Resultado | Artefacto |
 |---|---|---|
-| E2E del motor (5 × 16 MB, 30 comprobaciones) | PASS | `resultados/e2e_aquadata.txt` |
-| E2E de la API web (33 comprobaciones) | PASS | `resultados/e2e_web.txt` |
+| E2E del motor (5 × 16 MB, 41 comprobaciones: incluye VERIFICAR antes de PACK, purga cortada, índice borrado, fusión por niveles, bloqueo entre procesos y registro corrupto) | PASS | `resultados/e2e_aquadata.txt` |
+| E2E de la API web (42 comprobaciones: incluye VERIFICAR antes de PACK, índice borrado y modo con token) | PASS | `resultados/e2e_web.txt` |
 | E2E dentro del contenedor Linux | PASS | `resultados/contenedor/e2e_aquadata_contenedor.txt` |
 | E2E en la VM de Azure (5 × 64 MB, 4 hilos) | PASS | `resultados/cloud/e2e_aquadata_cloud.txt` |
 | INDEX, purga, PACK y verificación por la API en Azure | completados | `resultados/cloud/evidencia_cloud.txt` |
@@ -146,9 +174,9 @@ Como contraste, el mismo benchmark con los datos en el disco administrado de la 
 ## 11. Limitaciones
 
 - Los datos son sintéticos calibrados; un importador de microdatos oficiales tendría que convertirlos al formato de ranuras.
-- El volumen probado es 1 GB; el diseño trabaja por bloques y no carga el repositorio en memoria, pero 20 GB no se ejecutó en esta máquina.
+- El speedup se midió con 1 GB (local) y 529 MB (nube). Con 20 GB se ejecutó el ciclo completo con 16 hilos, pero no una comparación serial/paralelo.
+- Purgar o eliminar reconstruye el índice completo: con 20 GB eso son unos 4 minutos, aunque se borre un solo registro.
 - El relleno de ranuras duplica el espacio aproximado respecto de un formato empaquetado.
 - La fase 2 de INDEX no puede usar más de cinco hilos (uno por índice) y queda limitada por la escritura en disco.
-- La CLI y el servidor web no deben operar a la vez sobre la misma carpeta: el candado de lectura/escritura vive dentro de la JVM del servidor.
 - Topología de un solo servidor; la distribución en varios nodos no se implementó.
 - La VM de Azure consume créditos mientras está encendida: hay que apagarla (`az vm deallocate`) o borrar el grupo de recursos `aquadata` después de la presentación.

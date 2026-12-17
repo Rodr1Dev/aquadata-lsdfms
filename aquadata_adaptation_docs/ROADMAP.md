@@ -133,7 +133,7 @@
 **Entregable:** interfaz integrada y coherente con el motor LSDFMS.  
 **Cierre:** E2E desde la interfaz para explorar archivos, ejecutar INDEX/PACK y consultar el resultado real.
 
-**Evidencia:** interfaz `web/` (Ambiental / Sostenible, sin CDN) con los nueve módulos conectados a la API real, confirmación de operaciones destructivas, estados ejecutando/completado/fallido, progreso por tareas y log por hilo. `resultados/e2e_web.txt` (30 comprobaciones, PASS) recorre la API en el orden de la interfaz; `resultados/capturas/` muestra inicio, consulta por rango de fechas, acceso directo a un registro eliminado, benchmark y PACK sobre 1 GB ejecutados desde el navegador.
+**Evidencia:** interfaz `web/` (Ambiental / Sostenible, sin CDN) con las diez vistas conectadas a la API real, confirmación de operaciones destructivas, estados ejecutando/completado/fallido, progreso por tareas y log por hilo. `resultados/e2e_web.txt` (42 comprobaciones, PASS, incluido el modo con token) recorre la API en el orden de la interfaz; `resultados/capturas/` muestra inicio, consulta por rango de fechas, acceso directo a un registro eliminado, benchmark y PACK sobre 1 GB ejecutados desde el navegador.
 
 ## Fase 8 — Despliegue cloud
 
@@ -147,7 +147,7 @@
 **Entregable:** ejecución remota reproducible.  
 **Cierre:** E2E desplegado en cloud, con evidencia del host/entorno y ejecución real de INDEX y PACK.
 
-**Evidencia:** topología de un servidor virtual (notas del profesor: "se puede asumir un solo servidor", "los procesos deben estar en la nube"). La VM de DigitalOcean del equipo se analizó y se descartó: 1 vCPU, 2 GB y un sistema en producción. Se desplegó en una VM dedicada de Azure for Students (`aquadata-vm`, westus2, `Standard_B4s_v2`: 4 vCPU sobre 2 núcleos físicos, 16 GB, Ubuntu 24.04) con `deploy/desplegar.sh instalar`; interfaz pública en `http://4.155.211.134:8080`, operaciones protegidas con token. `deploy/desplegar.sh evidencia` ejecutó en la VM generar (529 MB), INDEX, purga, PACK, verificación y benchmark, y la E2E completa en PASS (`resultados/cloud/`, con SHA-256). Paralelismo dentro del servidor, medido sobre una copia en tmpfs desde la propia API: INDEX 1,99× y PACK 1,78× con 2 hilos, 2,10× y 2,04× con 4, e índice idéntico al serial (`resultados/cloud/benchmark_cloud.csv`; contraste en disco en `benchmark_cloud_disco.csv`). Imagen Docker y E2E en contenedor como alternativa (`resultados/contenedor/`).
+**Evidencia:** topología de un servidor virtual (decisión del equipo según las notas de clase del 19/11: "se puede asumir un solo servidor", "los procesos deben estar en la nube"; falta confirmación escrita, ver `FINAL_AUDIT_REPORT.md` §5). La VM de DigitalOcean del equipo se analizó y se descartó: 1 vCPU, 2 GB y un sistema en producción. Se desplegó en una VM dedicada de Azure for Students (`aquadata-vm`, westus2, `Standard_B4s_v2`: 4 vCPU sobre 2 núcleos físicos, 16 GB, Ubuntu 24.04) con `deploy/desplegar.sh instalar`; interfaz pública en `http://4.155.211.134:8080`, operaciones protegidas con token. `deploy/desplegar.sh evidencia` ejecutó en la VM generar (529 MB), INDEX, purga, PACK, verificación y benchmark, y la E2E completa en PASS (`resultados/cloud/`, con SHA-256). Paralelismo dentro del servidor, medido sobre una copia en tmpfs desde la propia API: INDEX 1,96× y PACK 1,79× con 2 hilos, 1,99× y 2,05× con 4, e índice idéntico al serial (`resultados/cloud/benchmark_cloud.csv`; contraste en disco con el mismo dataset en `benchmark_cloud_disco.csv`). Servicio endurecido con systemd y validación de `Host` con `AQUADATA_HOSTS`. Imagen Docker y E2E en contenedor como alternativa (`resultados/contenedor/`).
 
 ## Fase 9 — Rendimiento, robustez y entrega
 
@@ -161,14 +161,14 @@
 
 **Entregable:** versión demostrable, documentada y reproducible.
 
-**Evidencia:** escenarios de 4×8 MB, 5×16 MB, 8×64 MB (demo) y 8×128 MB (benchmark); E2E del motor y de la API en PASS; E2E dentro del contenedor Linux en PASS; documentación actualizada (`proyecto-simulador/README.md`, `docs/MODELO_DATOS.md`, `docs/CONTRATO_API.md`, `docs/INFORME_FINAL.md`, `docs/DESPLIEGUE_CLOUD.md`). No se ejecutó un volumen de 20 GB en esta máquina (ver decisiones).
+**Evidencia:** escenarios de 4×8 MB, 5×16 MB, 8×64 MB (demo), 8×128 MB (benchmark) y 20×1 GB (ciclo completo con 20,6 GB, `resultados/escala_20gb.txt`); E2E del motor (41 comprobaciones) y de la API (42) en PASS; E2E dentro del contenedor Linux en PASS; documentación actualizada (`proyecto-simulador/README.md`, `docs/MODELO_DATOS.md`, `docs/CONTRATO_API.md`, `docs/INFORME_FINAL.md`, `docs/DESPLIEGUE_CLOUD.md`). Remediación de la auditoría independiente en `FINAL_AUDIT_REPORT.md`.
 
 ## Decisiones bloqueantes
 
-- [x] Confirmar si Cloud Computing requiere un único servidor virtual o varios nodos. Un servidor virtual, con los procesos ejecutándose en la nube (notas del 19/11/2026).
-- [ ] Confirmar si 20 GB es objetivo de diseño o exigencia. Se trata como objetivo de diseño: el motor trabaja por bloques y tramos, pero lo medido llega a 1 GB.
-- [x] Confirmar el formato final y la estructura de los registros variables. Ranuras del tamaño del registro máximo con registros y campos variables ("tiene que haber desperdicio de memoria; se trabaja con el máximo de los registros").
-- [x] Confirmar la selección y semántica de los cinco índices. Un solo índice con cinco columnas, cada una construida por su hilo ("1 solo índice", "cada índice un hilo").
+- [x] Confirmar si Cloud Computing requiere un único servidor virtual o varios nodos. Un servidor virtual, con los procesos ejecutándose en la nube (notas de clase del 19/11/2026; la auditoría pide respaldarlo por escrito, `FINAL_AUDIT_REPORT.md` §5).
+- [ ] Confirmar si 20 GB es objetivo de diseño o exigencia. Se ejecutó el ciclo completo con 20,6 GB (`resultados/escala_20gb.txt`) y la fusión del índice quedó acotada a 64 runs por hilo; el speedup se midió con 1 GB. Queda abierta la respuesta del profesor.
+- [x] Confirmar el formato final y la estructura de los registros variables. Ranuras del tamaño del registro máximo con registros y campos variables ("tiene que haber desperdicio de memoria; se trabaja con el máximo de los registros", notas de clase; falta confirmación escrita).
+- [x] Confirmar la selección y semántica de los cinco índices. Un solo índice con cinco columnas, cada una construida por su hilo ("1 solo índice", "cada índice un hilo", notas de clase; falta confirmación escrita).
 
 ## Registro de hitos
 
@@ -183,3 +183,7 @@
 | 2026-12-16 | Fase 9: documentación final | `docs: rewrite README and final report for the Rimac case` | `proyecto-simulador/README.md`, `docs/INFORME_FINAL.md` | Completado |
 | 2026-12-16 | Fase 8: despliegue y evidencia en Azure for Students | `feat: deploy to Azure and record cloud evidence` | `resultados/cloud/` (E2E PASS, benchmark), `resultados/capturas/06_*`, `07_*` | Completado |
 | 2026-12-16 | Fase 7 y 9: interfaz alineada al enunciado (Cómo funciona, series, mapa, CPU) y documentación completa en Word | `feat: add assignment diagrams, time series, river map and live CPU chart to the UI`, `docs: add complete project documentation` | `docs/Documentacion_AquaData_LSDFMS.docx`, `resultados/capturas/08_*`–`12_*`, `resultados/e2e_web.txt` (33 comprobaciones, PASS) | Completado |
+| 2026-12-16 | Fase 7: topología real de CPU, historial de CPU en el servidor y estado coherente de la interfaz | `fix: show real CPU topology, server-side CPU history and accurate UI state`, `docs: refresh evidence, screenshots and report with the new cloud runs` | `resultados/cloud/`, `resultados/capturas/` | Completado |
+| 2026-12-17 | Remediación de la auditoría: índice coherente tras eliminar, recuperación de purga cortada, bloqueo entre procesos, copia segura del benchmark, Host con token, scripts y contenedor endurecidos | `fix: keep the index consistent after logical deletion and harden recovery`, `fix: harden deployment scripts, systemd unit and container image`, `test: cover deletion before PACK, interrupted purge, locking and token mode in E2E` | `resultados/e2e_aquadata.txt` (41, PASS), `resultados/e2e_web.txt` (42, PASS), `resultados/contenedor/`, `resultados/cloud/` | Completado |
+| 2026-12-17 | Fase 9: fusión acotada del índice y ciclo completo con 20,6 GB | `fix: bound open runs per INDEX merge thread with a multi-level merge`, `test: add a scale test script for large repositories` | `resultados/escala_20gb.txt` | Completado |
+| 2026-12-17 | Fase 9: artefactos, documentación e informe de auditoría actualizados | `docs: describe the index contract, locking, host checks and hardened deployment`, `docs: update the final report, Word/PDF, roadmap and audit report after the remediation` | `FINAL_AUDIT_REPORT.md`, `docs/`, Word y PDF | Completado |
