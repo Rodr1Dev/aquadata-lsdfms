@@ -96,7 +96,19 @@ Benchmark sobre 1 059 MB (8 archivos, 4 478 931 registros), Windows 11, Ryzen 7 
 
 La columna PACK mide la fase A (copiar las ranuras activas a temporales en paralelo); no incluye el reemplazo ni la reindexación, porque el benchmark no debe modificar el repositorio.
 
-Esta medición se hizo con el commit `a2fea75`, antes de las correcciones de la auditoría. Esas correcciones no cambian el código medido para este volumen: la fusión por niveles solo se activa con más de 64 runs por columna y aquí hay 24, y el resto de los cambios está en la eliminación, la recuperación, la API y el despliegue. Se intentó repetir el benchmark con el código corregido, pero después de la prueba de 20 GB el SSD quedó con la escritura degradada (198 MB/s con `fsync`, frente a 2,4 GB/s en reposo) y las corridas dieron tiempos de disco erráticos, con speedups imposibles; se descartaron. La equivalencia serial/paralelo sí se comprobó con el código corregido en la E2E y en la nube.
+Esta medición se hizo con el commit `a2fea75`, antes de las correcciones de la auditoría, en el SSD NVMe del sistema. Esas correcciones no cambian el código medido para este volumen: la fusión por niveles solo se activa con más de 64 runs por columna y aquí hay 24, y el resto de los cambios está en la eliminación, la recuperación, la API y el despliegue.
+
+Con el código corregido el benchmark se repitió con el equipo en reposo (Google Drive detenido), pero ya no se pudo usar ese NVMe: tiene el 90 % ocupado (89 GB libres de 930) y, tras escribir unos pocos GB, su escritura cae de 2,3 GB/s a 110-200 MB/s a mitad de la corrida, con tiempos erráticos en las configuraciones finales. Esas corridas se descartaron. La repetición válida se hizo sobre un segundo disco (D:), que sostiene unos 460 MB/s sin caídas, con el mismo repositorio (`resultados/benchmark_disco_secundario.csv`):
+
+| Hilos | INDEX | Fase 1 | Fase 2 | Speedup INDEX | PACK (fase A) | Speedup PACK | Índice = serial |
+|---|---|---|---|---|---|---|---|
+| 1 | 2 968 ms | 1 089 ms | 1 878 ms | 1,00 | 3 205 ms | 1,00 | sí |
+| 2 | 2 750 ms | 757 ms | 1 993 ms | 1,08 | 2 465 ms | 1,30 | sí |
+| 4 | 2 321 ms | 384 ms | 1 937 ms | 1,28 | 2 725 ms | 1,18 | sí |
+| 8 | 2 461 ms | 309 ms | 2 151 ms | 1,21 | 2 555 ms | 1,25 | sí |
+| 16 | 2 407 ms | 315 ms | 2 091 ms | 1,23 | 2 407 ms | 1,33 | sí |
+
+Con el código corregido la fase 1 escala igual que antes (1 089 → 309 ms, 3,5× con 8 hilos) y el índice es idéntico al serial en todas las configuraciones (SHA-256 `302fde2e…`, el mismo de la medición de `a2fea75`). INDEX completo y PACK, en cambio, quedan casi planos, porque en ese disco la escritura del índice (unos 340 MB por corrida) y la copia de 1 GB tardan alrededor de 2 s con cualquier número de hilos. Es el mismo efecto que en el disco administrado de Azure: cuando la E/S domina, más hilos no aceleran el total.
 
 Lectura de los números:
 

@@ -21,7 +21,7 @@
 
 - Cada hallazgo se corrigió en el código del repositorio y se verificó ejecutando el escenario que lo reproducía, sobre carpetas aisladas (`datos_e2e`, `datos_web`, carpetas temporales). No se usaron los datos de la VM para pruebas destructivas fuera del script de evidencia, que regenera el repositorio de demostración y lo restaura al final.
 - Las pruebas nuevas se agregaron a las E2E existentes (`PruebaE2E`, `PruebaWeb`), según la política de pruebas del proyecto (`aquadata_adaptation_docs/CODESTYLE.md` §10): escenarios de dificultad media y alta, artefacto repetible y código de salida distinto de 0 si algo falla.
-- Ninguna métrica se estimó. El benchmark local de 1 GB se volvió a correr con el código corregido, pero las corridas válidas no quedaron como artefacto: una se descartó por correr con la máquina cargada (compilación y Docker Desktop), otra quedó sobrescrita por la demo (que escribía en el mismo CSV; corregido en `5739e2a`) y las siguientes salieron erráticas porque el SSD quedó con la escritura degradada tras la prueba de 20 GB (198 MB/s con `fsync`). Se conserva el `benchmark.csv` de `a2fea75`, sobre el mismo dataset (SHA-256 del índice `302fde2e…`), cuyo código medido no cambió (§4).
+- Ninguna métrica se estimó. El benchmark local de 1 GB se repitió con el código corregido y el equipo en reposo (Google Drive detenido durante la medición). En el NVMe del sistema no hubo corridas válidas: está al 90 % (89 GB libres de 930) y su escritura cae a 110-200 MB/s a mitad de la corrida; esas corridas se descartaron. La repetición válida está en `resultados/benchmark_disco_secundario.csv`, sobre un segundo disco que sostiene unos 460 MB/s. `benchmark.csv` conserva la medición de `a2fea75` en el NVMe, sobre el mismo dataset (SHA-256 del índice `302fde2e…`).
 
 ## 3. Estado de los hallazgos HIGH y MEDIUM
 
@@ -59,7 +59,7 @@
 | L10 Esquema fijo en código | Confirmación del profesor (§5.5) | — |
 | L11 Docker sin imágenes fijadas por digest | Parcial | Usuario sin privilegios y `HEALTHCHECK` agregados; plantilla de entorno sin token conocido. Las imágenes base siguen con etiqueta `17-jdk`/`17-jre` |
 | TLS | Abierto, documentado | El servicio habla HTTP. Para lanzar operaciones desde fuera se recomienda túnel SSH o un proxy TLS (`DESPLIEGUE_CLOUD.md`). La evidencia nunca envía el token por la red |
-| Benchmark local con el código corregido | Pendiente | Repetir `benchmark --dir datos_bench --hilos 1,2,4,8,16 --repeticiones 3` con el SSD en reposo y sin otra carga. El código medido a 1 GB no cambió respecto de `a2fea75`; la equivalencia serial/paralelo con el código corregido está comprobada en la E2E (local y nube) y en el benchmark de Azure |
+| Benchmark local con el código corregido | **Hecho**, con salvedad de hardware | `resultados/benchmark_disco_secundario.csv`. Para volver a medir en el NVMe hay que liberar espacio en C: (está al 90 %), dejarlo en reposo y correr `benchmark --dir datos_bench --hilos 1,2,4,8,16 --repeticiones 3` |
 | Costo de reindexar al eliminar | Límite de diseño | Purgar o eliminar reconstruye el índice completo: unos 2 s con 1 GB y unos 4 minutos con 20 GB, aunque se borre un registro. Es el precio de un índice siempre exacto |
 
 ## 5. Confirmaciones pendientes del profesor (no son defectos de software)
@@ -96,6 +96,7 @@ Todos los artefactos se generaron con el código de esta remediación. Las sumas
 | `resultados/e2e_web.txt` | E2E de la API web, local | `86e7690a2e266eb63a853b85ca58755d12dd15c7efebc29870ab3d76a2af01a9` |
 | `resultados/demo_salida.txt` | Demo completa por consola (8 × 64 MB) | `58f7dd82a51e444f7ea42e71e561e705251b9667588f8ec92f8651350faca5cc` |
 | `resultados/demo_benchmark.csv` | Benchmark de la demo | `77ef54c4b99cfd9c6832f48f8ee2d1f9ade5528b804a8d452df74e035009a757` |
+| `resultados/benchmark_disco_secundario.csv` | Benchmark local de 1 GB con el código corregido, disco secundario | `236d2145a0efea4031b7139fea1197be26b949518c98523e7b702fe186fe6731` |
 | `resultados/benchmark.csv` | Benchmark local de 1 GB (medición de a2fea75) | `75807b1931a3ce014f9b155e253008f2e2d8a4bf4d4e0a4c357aaa8125a612b5` |
 | `resultados/contenedor/e2e_aquadata_contenedor.txt` | E2E del motor en Docker | `ef13e223fedb9bbb450786d6207928102921952db73aec0265a30c80306d70e0` |
 | `resultados/escala_20gb.txt` | Ciclo completo con 20,6 GB | `2f5b2aa651c8604bbd5f854608f4307d0c378e9432f29622d18fabc286215223` |
@@ -114,7 +115,8 @@ Todos los artefactos se generaron con el código de esta remediación. Las sumas
 | Evidencia en Azure (generar, INDEX, purgar, PACK, verificar, benchmark, restauración) | 8 operaciones COMPLETADO; `sha256.txt` 5/5 OK |
 | Benchmark en Azure, tmpfs (8 × 64 MB) | INDEX 1,96× (2 hilos) y 1,99× (4); PACK fase A 2,05× (4); índice idéntico al serial |
 | Benchmark en Azure, disco, mismo dataset | 1,0× (limita la escritura sincronizada); mismo SHA-256 de índice |
-| Benchmark local (1 059 MB, 8 archivos), medición de `a2fea75` | INDEX 2,57× y PACK fase A 2,96× con 8 hilos; índice idéntico al serial en 1, 2, 4, 8 y 16 hilos |
+| Benchmark local (1 059 MB, 8 archivos), medición de `a2fea75` en el NVMe | INDEX 2,57× y PACK fase A 2,96× con 8 hilos; índice idéntico al serial en 1, 2, 4, 8 y 16 hilos |
+| Benchmark local con el código corregido (mismo dataset, disco secundario a ~460 MB/s) | Fase 1 de INDEX 3,5× con 8 hilos; INDEX total 1,2× y PACK fase A 1,3× porque domina la escritura en ese disco; índice idéntico al serial (`302fde2e…`) en 1, 2, 4, 8 y 16 hilos |
 | Ciclo completo con 20,6 GB | Completado; verificación correcta en los tres puntos |
 
 ## 8. Cómo reproducir
