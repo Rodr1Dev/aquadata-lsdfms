@@ -20,7 +20,9 @@ import java.util.Map;
  * API en el mismo orden que la interfaz (estado vacio -> generar -> explorar
  * archivos y ranuras -> INDEX -> consultas -> purga -> PACK -> verificar ->
  * historial y monitoreo). Tambien comprueba las defensas de las operaciones
- * (confirmacion, Content-Type, Origin y una segunda operacion simultanea).
+ * (confirmacion, Content-Type, Origin, Host y una segunda operacion
+ * simultanea), el estado cuando falta indice.idx y, con un segundo servidor
+ * arrancado con token, el modo protegido (401 sin token o con token erroneo).
  * Escribe resultados/e2e_web.txt; codigo de salida 0 solo si todo pasa.
  */
 final class PruebaWeb {
@@ -65,12 +67,18 @@ final class PruebaWeb {
         linea(" Escenario : %d archivos x %d MB, %d hilos", archivos, mb, hilos);
         linea("------------------------------------------------------------------------------");
         try {
-            escenario(archivos, mb, hilos);
+            escenario(dir, archivos, mb, hilos);
         } catch (Exception e) {
             fallos++;
             linea("EXCEPCION: %s", e);
         } finally {
             ServidorWeb.detener(http);
+        }
+        try {
+            escenarioToken(dir, o);
+        } catch (Exception e) {
+            fallos++;
+            linea("EXCEPCION: %s", e);
         }
         boolean ok = fallos == 0;
         linea("------------------------------------------------------------------------------");
@@ -84,7 +92,7 @@ final class PruebaWeb {
     }
 
     @SuppressWarnings("unchecked")
-    private static void escenario(int archivos, int mb, int hilos) throws Exception {
+    private static void escenario(Path dir, int archivos, int mb, int hilos) throws Exception {
         titulo("1. INTERFAZ Y ESTADO INICIAL");
         HttpResponse<String> html = CLIENTE.send(HttpRequest.newBuilder(URI.create(base + "/")).build(),
                 HttpResponse.BodyHandlers.ofString());
@@ -187,10 +195,17 @@ final class PruebaWeb {
         fin = esperar();
         long marcados = num(mapa(mapa(fin, "detalle"), "metricas"), "marcados");
         Map<String, Object> trasPurga = get("/api/consultas?campo=estacion&clave=110&limite=5");
-        comprobar(marcados > 0 && num(trasPurga, "omitidosEliminados") > 0,
-                "%,d marcados; la consulta omite eliminados hasta PACK", marcados);
-        long eliminados = num(mapa(get("/api/estado"), "repositorio"), "eliminadosLogicos");
-        comprobar(eliminados == marcados, "estado reporta %,d eliminados logicos", eliminados);
+        comprobar(marcados > 0 && num(trasPurga, "total") == archivos && num(trasPurga, "omitidosEliminados") == 0,
+                "%,d marcados; el indice se reconstruyo sin ellos (estacion 110: %d fichas, 0 eliminados por filtrar)",
+                marcados, archivos);
+        Map<String, Object> repoPurga = mapa(get("/api/estado"), "repositorio");
+        long eliminados = num(repoPurga, "eliminadosLogicos");
+        comprobar(eliminados == marcados && Boolean.TRUE.equals(repoPurga.get("indiceVigente")),
+                "estado reporta %,d eliminados logicos pendientes de PACK e indice vigente", eliminados);
+        post("{\"tipo\":\"verificar\",\"hilos\":" + hilos + ",\"paso\":200}");
+        fin = esperar();
+        comprobar("COMPLETADO".equals(mapa(fin, "detalle").get("estado")),
+                "VERIFICAR entre la purga y PACK: %s", mapa(fin, "detalle").get("resumen"));
         post("{\"tipo\":\"pack\",\"hilos\":" + hilos + ",\"confirmar\":true}");
         fin = esperar();
         Map<String, Object> repo = mapa(get("/api/estado"), "repositorio");
@@ -202,7 +217,17 @@ final class PruebaWeb {
                 "tras PACK de la estacion 110 solo quedan sus %d fichas (una por lote)",
                 archivos);
 
-        titulo("6. VERIFICAR, HISTORIAL Y MONITOREO");
+        titulo("6. INDICE AUSENTE, VERIFICAR, HISTORIAL Y MONITOREO");
+        Files.delete(Metadata.rutaIndice(dir));
+        Map<String, Object> sinIndice = mapa(get("/api/estado"), "repositorio");
+        Map<String, Object> estadoIndices = get("/api/indices");
+        comprobar(Boolean.FALSE.equals(sinIndice.get("indiceVigente")) && num(sinIndice, "tamanoIndice") == 0
+                && Boolean.FALSE.equals(estadoIndices.get("completos")) && estadoIndices.get("problema") != null
+                && get("/api/consultas?campo=id&clave=1", 409) != null,
+                "indice.idx borrado: estado e indices lo reportan (%s) y las consultas responden 409",
+                estadoIndices.get("problema"));
+        post("{\"tipo\":\"index\",\"hilos\":" + hilos + "}");
+        esperar();
         post("{\"tipo\":\"verificar\",\"hilos\":" + hilos + ",\"paso\":200}");
         fin = esperar();
         comprobar("COMPLETADO".equals(mapa(fin, "detalle").get("estado")), "verificador por la API: %s", mapa(fin,
@@ -220,6 +245,54 @@ final class PruebaWeb {
         comprobar(num(mon, "nucleos") > 0 && num(mon, "hilosJvmActivos") > 0,
                 "monitoreo con metricas reales de la JVM");
         comprobar(get("/api/no-existe", 404) != null, "ruta inexistente -> 404");
+    }
+
+    /** Segundo servidor sobre el mismo repositorio, arrancado con token como en la nube. */
+    private static void escenarioToken(Path dir, Map<String, String> o) throws Exception {
+        titulo("7. MODO PROTEGIDO CON TOKEN");
+        final String token = "prueba-e2e-" + Long.toHexString(System.nanoTime());
+        comprobar(falla(() -> ServidorWeb.iniciar(dir, o, "corto")),
+                "un token de menos de 16 caracteres [A-Za-z0-9_-] impide arrancar");
+        HttpServer http = ServidorWeb.iniciar(dir, o, token);
+        base = "http://127.0.0.1:" + http.getAddress().getPort();
+        try {
+            String cuerpo = "{\"tipo\":\"verificar\",\"paso\":500}";
+            comprobar(get("/api/estado").containsKey("repositorio"), "lecturas publicas sin token (GET /api/estado)");
+            comprobar(conToken(cuerpo, null, null).statusCode() == 401, "operacion sin token -> 401");
+            comprobar(conToken(cuerpo, token + "x", null).statusCode() == 401, "token erroneo -> 401");
+            comprobar(conToken(cuerpo, token, "http://atacante.example").statusCode() == 403,
+                    "token correcto con Origin ajeno -> 403");
+            HttpResponse<String> rebinding = CLIENTE.send(HttpRequest.newBuilder(URI.create(base + "/api/estado"))
+                    .header("Host", "atacante.example").build(), HttpResponse.BodyHandlers.ofString());
+            comprobar(rebinding.statusCode() == 421, "con token, un Host ajeno sigue rechazado -> 421 (DNS rebinding)");
+            comprobar(conToken(cuerpo, token, null).statusCode() == 202
+                    && "COMPLETADO".equals(mapa(esperar(), "detalle").get("estado")),
+                    "token correcto -> 202 y la operacion se completa");
+        } finally {
+            ServidorWeb.detener(http);
+        }
+    }
+
+    private static HttpResponse<String> conToken(String cuerpo, String token, String origen) throws Exception {
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + "/api/operaciones"))
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(cuerpo));
+        if (token != null) b.header("X-AquaData-Token", token);
+        if (origen != null) b.header("Origin", origen);
+        return CLIENTE.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private interface Accion {
+        void ejecutar() throws Exception;
+    }
+
+    private static boolean falla(Accion a) {
+        try {
+            a.ejecutar();
+            return false;
+        } catch (Exception e) {
+            linea("    rechazo esperado: %s", e.getMessage());
+            return true;
+        }
     }
 
     // ------------------------------------------------------------------ cliente

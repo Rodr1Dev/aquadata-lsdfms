@@ -24,12 +24,16 @@ import java.util.Locale;
  *   3. INDEX() serial y paralelo: el indice debe ser identico (SHA-256) y sus
  *      conteos deben coincidir con un recorrido secuencial independiente;
  *   4. catalogo: se borra y luego se corrompe metadata.cat y se reconstruye;
- *   5. purga logica por estacion y por parametro (conteos contra el recorrido);
+ *   5. purga logica por estacion y por parametro, baja de un id, purga
+ *      cortada entre marcas y cabecera, e indice borrado: el indice se
+ *      reconstruye sin los eliminados y VERIFICAR pasa antes de PACK;
  *   6. PACK cortado en seco en otra JVM (antes y despues del punto de
  *      confirmacion) y recuperacion; ningun registro activo se pierde
  *      (huella SHA-256 del contenido activo antes = despues);
  *   7. reindexacion, verificacion y consultas por los 5 campos;
- *   8. servidor de consultas concurrentes con respuestas verificadas en disco.
+ *   8. servidor de consultas concurrentes con respuestas verificadas en disco;
+ *   9. robustez: bloqueo del repositorio entre procesos, parametros invalidos,
+ *      registro corrupto y carpeta de benchmark peligrosa.
  *
  * Escribe el artefacto repetible resultados/e2e_aquadata.txt; el codigo de
  * salida es 0 solo si todas las comprobaciones pasan.
@@ -158,17 +162,57 @@ final class PruebaE2E {
         titulo("PASO 5. ELIMINACION LOGICA (baja de RJ-03 y de las mediciones de Plomo)");
         long[] p1 = Eliminador.purgar(dir, hilos, Eliminador.criterio("estacion"), 103, true);
         long[] p2 = Eliminador.purgar(dir, hilos, Eliminador.criterio("parametro"), 7, true);
-        Censo purgado = censo(dir, rangoDesde, rangoHasta);
         long esperadoEst = inicial.porEstacion[103] - archivos; // la ficha de la estacion no se purga
-        dato("Marcados estacion 103", "%,d", p1[0]);
-        dato("Marcados Plomo (Pb)", "%,d (sin contar los ya marcados de RJ-03)", p2[0]);
+        dato("Marcados estacion 103", "%,d (reindexacion %,d ms)", p1[0], p1[3]);
+        dato("Marcados Plomo (Pb)", "%,d sin contar los ya marcados de RJ-03 (reindexacion %,d ms)", p2[0], p2[3]);
         comprobar(p1[0] == esperadoEst, "estacion 103: %,d marcados = %,d esperados", p1[0], esperadoEst);
+        comprobar(consultaExcluyeEliminados(dir, archivos),
+                "tras la purga el indice ya no contiene a los eliminados (estacion=103 solo devuelve sus %d fichas)",
+                archivos);
+
+        long idBaja = cat.archivos.get(cat.archivos.size() - 1).idMin + 20;
+        long[] baja = Eliminador.eliminarPorId(dir, idBaja, hilos, false);
+        long tras;
+        try (Indice idx = Indice.abrir(dir, Formato.CAMPO_ID)) {
+            tras = idx.buscar(idBaja);
+        }
+        comprobar(baja[0] == 1 && tras < 0 && Eliminador.eliminarPorId(dir, idBaja, hilos, false)[0] == 0,
+                "ELIMINAR id %d: marcado, ya no se encuentra por indice y una segunda baja no marca nada", idBaja);
+
+        // Purga cortada: la marca llego al disco pero la cabecera y el catalogo no (se escribe solo el byte).
+        long idCorte = cat.archivos.get(0).idMin + 30;
+        long ubicCorte;
+        try (Indice idx = Indice.abrir(dir, Formato.CAMPO_ID)) {
+            ubicCorte = idx.buscar(idCorte);
+        }
+        try (RandomAccessFile raf = new RandomAccessFile(Metadata.rutaDatos(dir, 1).toFile(), "rw")) {
+            raf.seek(Formato.offsetDe(ubicCorte) + Formato.OFF_MARCA);
+            raf.write(Formato.ELIMINADO);
+        }
+        List<String> corte = Recuperador.recuperar(dir);
+        for (String l : corte) linea("    recuperar: %s", l);
+        boolean corregida = corte.stream().anyMatch(l -> l.contains("cabecera corregida"));
+        boolean retirado = corte.stream().anyMatch(l -> l.startsWith("Indice no utilizable eliminado"));
+        comprobar(corregida && retirado && !Metadata.existeIndice(dir),
+                "purga cortada entre marcas y cabecera: recuperar corrige la cabecera y retira el indice desfasado");
+        Indexador.construir(dir, hilos, false);
+
+        Files.delete(Metadata.rutaIndice(dir));
+        String problema = Indice.problema(dir);
+        List<String> sinIndice = Recuperador.recuperar(dir);
+        comprobar(problema != null && sinIndice.contains("No hay indice: ejecute INDEX"),
+                "indice.idx borrado: el estado lo reporta (%s) y recuperar no lo da por vigente", problema);
+        Indexador.construir(dir, hilos, false);
+
+        Censo purgado = censo(dir, rangoDesde, rangoHasta);
         comprobar(purgado.porParametro[7] == 0 && purgado.porEstacion[103] == archivos,
                 "no quedan mediciones de Pb ni de RJ-03 activas (solo sus fichas)");
-        comprobar(purgado.eliminados == p1[0] + p2[0] && Metadata.leer(dir).totalEliminados() == purgado.eliminados,
-                "cabeceras y catalogo registran %,d eliminados logicos", purgado.eliminados);
-        comprobar(consultaExcluyeEliminados(dir),
-                "las consultas por indice omiten los eliminados (columna estacion=103)");
+        comprobar(purgado.eliminados == p1[0] + p2[0] + 2 && Metadata.leer(dir).totalEliminados() == purgado.eliminados,
+                "cabeceras y catalogo registran %,d eliminados logicos (purgas + baja + corte)", purgado.eliminados);
+        compararConteos(dir, purgado, rangoDesde, rangoHasta);
+        Verificador.Resultado intermedio = Verificador.ejecutar(dir, hilos, 500);
+        comprobar(intermedio.ok, "VERIFICAR entre la purga y PACK: %,d referencias, %d errores",
+                intermedio.referencias, intermedio.errores);
 
         // ------------------------------------------------- 6. PACK con fallos
         titulo("PASO 6. PACK() INTERRUMPIDO Y RECUPERACION");
@@ -222,6 +266,44 @@ final class PruebaE2E {
         for (String l : ServidorConsultas.resumen(srv).split("\\R")) linea("%s", l);
         dato("Tiempo de la corrida", "%,d ms", ms(t0));
         comprobar(srv.correcto(), "respuestas verificadas contra los registros en disco");
+
+        // --------------------------------------------------------- 9. robustez
+        titulo("PASO 9. ROBUSTEZ: PROCESOS CONCURRENTES Y ENTRADAS INVALIDAS");
+        int salida;
+        String mensaje;
+        java.nio.channels.FileChannel bloqueo = Metadata.bloquear(dir);
+        try {
+            String[] r = procesoHijo(dir, "index", "--hilos", String.valueOf(hilos));
+            salida = Integer.parseInt(r[0]);
+            mensaje = r[1];
+        } finally {
+            bloqueo.close();
+        }
+        comprobar(salida != 0 && mensaje.contains("Otro proceso"),
+                "con el repositorio bloqueado, INDEX en otra JVM se niega (codigo %d)", salida);
+        comprobar(falla(() -> ServidorConsultas.ejecutar(dir, 2, 3, 0, semilla))
+                && falla(() -> ServidorConsultas.ejecutar(dir, 0, 3, 2, semilla)),
+                "servidor de consultas con 0 hilos o 0 clientes: error inmediato, sin bloquearse");
+        comprobar(falla(() -> Main.validarHilos(0)) && falla(() -> Main.validarHilos(Main.MAX_HILOS + 1)),
+                "hilos fuera de [1, %d] rechazados", Main.MAX_HILOS);
+        Path bench = dir.resolveSibling(dir.getFileName() + "_bench");
+        comprobar(falla(() -> ServidorWeb.validarDirBenchmark(dir, dir))
+                && falla(() -> ServidorWeb.validarDirBenchmark(dir.resolve("copia"), dir))
+                && falla(() -> ServidorWeb.validarDirBenchmark(dir.toAbsolutePath().getParent(), dir))
+                && !falla(() -> ServidorWeb.validarDirBenchmark(bench, dir)),
+                "AQUADATA_BENCH_DIR igual, dentro o por encima del repositorio rechazada; carpeta hermana aceptada");
+        Path danado = dir.resolveSibling(dir.getFileName() + "_danado");
+        Indexador.borrarDirectorio(danado);
+        Files.createDirectories(danado);
+        Files.copy(Metadata.rutaDatos(dir, 1), Metadata.rutaDatos(danado, 1));
+        Files.copy(dir.resolve(Metadata.ARCHIVO), danado.resolve(Metadata.ARCHIVO));
+        try (RandomAccessFile raf = new RandomAccessFile(Metadata.rutaDatos(danado, 1).toFile(), "rw")) {
+            raf.seek(Formato.TAM_CABECERA + 40L * Formato.ANCHO_RANURA);
+            raf.writeInt(Integer.MAX_VALUE); // longitud de registro imposible
+        }
+        comprobar(falla(() -> Recuperador.recuperar(danado)),
+                "registro corrupto: recuperar no declara coherente el repositorio");
+        Indexador.borrarDirectorio(danado);
 
         titulo("EVIDENCIA");
         dato("SHA-256 indice.idx", "%s", hashFinal);
@@ -291,15 +373,14 @@ final class PruebaE2E {
         }
     }
 
-    private static boolean consultaExcluyeEliminados(Path dir) throws IOException {
+    private static boolean consultaExcluyeEliminados(Path dir, int fichas) throws IOException {
         try (Indice idx = Indice.abrir(dir, Formato.CAMPO_ESTACION)) {
             ListaLong u = idx.ubicaciones(103, 103, 0, 200);
             int activos = 0;
             for (int i = 0; i < u.n; i++) {
                 if (Metadata.leerRegistro(dir, u.datos[i])[Formato.OFF_MARCA] == Formato.ACTIVO) activos++;
             }
-            // El indice aun apunta a los registros marcados (no cambia hasta PACK); quien consulta los filtra.
-            return u.n == 200 && activos <= 12;
+            return idx.contar(103, 103) == fichas && u.n == fichas && activos == fichas;
         }
     }
 
@@ -317,19 +398,29 @@ final class PruebaE2E {
 
     /** Lanza "pack --fallo X" en otra JVM y devuelve su codigo de salida. */
     private static int procesoHijo(Path dir, int hilos, String fallo) throws Exception {
+        return Integer.parseInt(procesoHijo(dir, "pack", "--hilos", String.valueOf(hilos), "--fallo", fallo)[0]);
+    }
+
+    /** Ejecuta un comando de Main en otra JVM. Devuelve {codigo de salida, salida completa}. */
+    private static String[] procesoHijo(Path dir, String comando, String... args) throws Exception {
         String java = Paths.get(System.getProperty("java.home"), "bin", "java").toString();
-        ProcessBuilder pb = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"), "lsdfms.Main",
-                "pack",
-                "--dir", dir.toAbsolutePath().toString(), "--hilos", String.valueOf(hilos), "--fallo", fallo);
+        List<String> cmd = new java.util.ArrayList<>(List.of(java, "-cp", System.getProperty("java.class.path"),
+                "lsdfms.Main", comando, "--dir", dir.toAbsolutePath().toString()));
+        cmd.addAll(List.of(args));
+        ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.redirectErrorStream(true);
         Process p = pb.start();
+        StringBuilder todo = new StringBuilder();
         try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
             String l;
             while ((l = r.readLine()) != null) {
-                if (l.startsWith("FALLO") || l.startsWith("PACK()")) linea("    [jvm hija] %s", l);
+                todo.append(l).append('\n');
+                if (l.startsWith("FALLO") || l.startsWith("PACK()") || l.startsWith("ERROR")) {
+                    linea("    [jvm hija] %s", l);
+                }
             }
         }
-        return p.waitFor();
+        return new String[] {String.valueOf(p.waitFor()), todo.toString()};
     }
 
     private interface Accion {
@@ -381,7 +472,7 @@ final class PruebaE2E {
         linea(" Escenario : %d archivos x %d MB; %d hilos; servidor %d clientes x %d consultas", archivos, mb, hilos,
                 clientes, consultas);
         linea(" Semilla   : %d", semilla);
-        linea(" Carpeta   : %s", dir.toAbsolutePath());
+        linea(" Carpeta   : %s", dir);
         linea("------------------------------------------------------------------------------");
     }
 
@@ -396,7 +487,7 @@ final class PruebaE2E {
     private static void pie(boolean ok, Path salida) {
         linea("------------------------------------------------------------------------------");
         linea("RESULTADO: %s (%d comprobaciones fallidas)", ok ? "PASS" : "FAIL", fallos);
-        linea("  Artefacto ....... %s", salida.toAbsolutePath());
+        linea("  Artefacto ....... %s", salida);
         linea("  Repetible con ... java -cp out lsdfms.Main e2e");
         linea("  Codigo de salida  %d", ok ? 0 : 2);
         linea("==============================================================================");
