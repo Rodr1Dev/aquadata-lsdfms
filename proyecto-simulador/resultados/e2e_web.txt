@@ -1,8 +1,8 @@
 ==============================================================================
  AquaData LSDFMS - PRUEBA E2E DE LA API WEB
 ==============================================================================
- Fecha     : 2026-12-16 18:54:43
- Servidor  : http://127.0.0.1:49755 (host PcRodr1, 16 nucleos)
+ Fecha     : 2026-12-16 23:23:43
+ Servidor  : http://127.0.0.1:54368 (host PcRodr1, 16 nucleos)
  Escenario : 4 archivos x 8 MB, 16 hilos
 ------------------------------------------------------------------------------
 
@@ -19,7 +19,7 @@
   [OK] Host ajeno (DNS rebinding) -> 421
   [OK] generar aceptado (202)
   [OK] segunda operacion mientras generar corre -> 409
-    operacion GENERAR COMPLETADO en 106 ms
+    operacion GENERAR COMPLETADO en 259 ms
   [OK] generar COMPLETADO
   Archivos / registros: 4 / 143,199
   [OK] catalogo con 4 archivos
@@ -32,8 +32,8 @@
   [OK] consulta sin indice -> 409
 
 4. INDEX Y CONSULTAS
-    operacion INDEX COMPLETADO en 152 ms
-  [OK] INDEX COMPLETADO: INDEX: 143,199 registros × 5 columnas en 137 ms (fase 1: 100 ms en 4 tramos; fase 2: 37 ms con un hilo por índice)
+    operacion INDEX COMPLETADO en 300 ms
+  [OK] INDEX COMPLETADO: INDEX: 143,199 registros × 5 columnas en 283 ms (fase 1: 129 ms en 4 tramos; fase 2: 154 ms con un hilo por índice)
   [OK] 5 columnas vigentes en indice.idx
   [OK] estacion 110: 12,459 coincidencias, 71 lecturas del indice
   [OK] ronda de las 06:00: 139 registros en rango
@@ -42,21 +42,36 @@
   [OK] ejemplo DATA -> INDEX: la columna estacion ordena las 9 posiciones
 
 5. PURGA LOGICA Y PACK
-    operacion PURGAR COMPLETADO en 20 ms
-  [OK] 12,455 marcados; la consulta omite eliminados hasta PACK
-  [OK] estado reporta 12,455 eliminados logicos
-    operacion PACK COMPLETADO en 85 ms
+    operacion PURGAR COMPLETADO en 616 ms
+  [OK] 12,455 marcados; el indice se reconstruyo sin ellos (estacion 110: 4 fichas, 0 eliminados por filtrar)
+  [OK] estado reporta 12,455 eliminados logicos pendientes de PACK e indice vigente
+    operacion VERIFICAR COMPLETADO en 316 ms
+  [OK] VERIFICAR entre la purga y PACK: VERIFICAR: repositorio consistente, 4,260 referencias comprobadas en 314 ms
+    operacion PACK COMPLETADO en 335 ms
   [OK] PACK + reindexacion: 130,744 activos, 0 eliminados, indice vigente
   [OK] tras PACK de la estacion 110 solo quedan sus 4 fichas (una por lote)
 
-6. VERIFICAR, HISTORIAL Y MONITOREO
-    operacion VERIFICAR COMPLETADO en 310 ms
-  [OK] verificador por la API: VERIFICAR: repositorio consistente, 4,260 referencias comprobadas en 307 ms
-    operacion BENCHMARK COMPLETADO en 361 ms
+6. INDICE AUSENTE, VERIFICAR, HISTORIAL Y MONITOREO
+  [OK] indice.idx borrado: estado e indices lo reportan (No existe el indice. Ejecute 'index'.) y las consultas responden 409
+    operacion INDEX COMPLETADO en 133 ms
+    operacion VERIFICAR COMPLETADO en 426 ms
+  [OK] verificador por la API: VERIFICAR: repositorio consistente, 4,260 referencias comprobadas en 425 ms
+    operacion BENCHMARK COMPLETADO en 853 ms
   [OK] benchmark por la API (hilos "1,2"): 2 filas, indice paralelo = serial
-  [OK] historial persistente con 6 operaciones
+  [OK] historial persistente con 8 operaciones
   [OK] monitoreo con metricas reales de la JVM
   [OK] ruta inexistente -> 404
+
+7. MODO PROTEGIDO CON TOKEN
+    rechazo esperado: AQUADATA_TOKEN debe tener al menos 16 caracteres [A-Za-z0-9_-]
+  [OK] un token de menos de 16 caracteres [A-Za-z0-9_-] impide arrancar
+  [OK] lecturas publicas sin token (GET /api/estado)
+  [OK] operacion sin token -> 401
+  [OK] token erroneo -> 401
+  [OK] token correcto con Origin ajeno -> 403
+  [OK] con token, un Host ajeno sigue rechazado -> 421 (DNS rebinding)
+    operacion VERIFICAR COMPLETADO en 308 ms
+  [OK] token correcto -> 202 y la operacion se completa
 ------------------------------------------------------------------------------
 RESULTADO: PASS (0 comprobaciones fallidas)
   Repetible con ... java -cp out lsdfms.Main e2e-web

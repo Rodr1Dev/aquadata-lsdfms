@@ -1,0 +1,105 @@
+AquaData LSDFMS - prueba de escala
+Fecha   : 2026-12-16 23:29:59 -0500
+Equipo  : MINGW64_NT-10.0-26300 x86_64, openjdk version "17.0.20.1" 2026-08-18 LTS
+Escenario: 20 archivos x 1024 MB, carpeta datos_escala
+
+== GENERAR ==
+GENERAR: 20 archivos de 1,024.0 MB en 'datos_escala' con 16 hilos (semilla 2026, 62,747 rondas por lote, ranura de 248 bytes)
+GENERAR terminado: 89,215,753 registros, 21,100.5 MB en 130,546 ms
+   (131 s)
+== INDEX ==
+INDEX() con 16 hilos para los tramos de datos y un hilo por indice
+INDEX terminado: 89,215,753 registros x 5 columnas en 262,930 ms (fase 1, 353 tramos: 76,089 ms; fase 2, un hilo por indice: 186,840 ms)
+   (264 s)
+== META ==
+=== REPOSITORIO DE METADATA (datos_escala\metadata.cat) ===
+Actualizado : 2026-12-16 23:36:34   Ultima operacion: INDEX (16 hilos)
+
+Archivos de datos (acceso directo; ranuras de ancho fijo con registros de longitud variable):
+  ARCHIVO        TAMANO   REGISTROS ELIMINADOS RANURA     RELLENO   ELIMINADO  GEN        ID MIN        ID MAX
+  F001.dat   1,055.0 MB   4,460,661          0    248    524.0 MB      0.0 MB    0   10000000001   10004460661
+  F002.dat   1,056.9 MB   4,468,516          0    248    523.7 MB      0.0 MB    0   20000000001   20004468516
+  F003.dat   1,056.7 MB   4,467,776          0    248    523.6 MB      0.0 MB    0   30000000001   30004467776
+  F004.dat   1,053.2 MB   4,453,112          0    248    524.4 MB      0.0 MB    0   40000000001   40004453112
+  F005.dat   1,052.6 MB   4,450,635          0    248    524.4 MB      0.0 MB    0   50000000001   50004450635
+  F006.dat   1,056.0 MB   4,464,727          0    248    523.8 MB      0.0 MB    0   60000000001   60004464727
+  F007.dat   1,056.7 MB   4,467,709          0    248    523.6 MB      0.0 MB    0   70000000001   70004467709
+  F008.dat   1,056.7 MB   4,467,994          0    248    523.6 MB      0.0 MB    0   80000000001   80004467994
+  F009.dat   1,052.5 MB   4,450,133          0    248    524.5 MB      0.0 MB    0   90000000001   90004450133
+  F010.dat   1,053.0 MB   4,452,328          0    248    524.4 MB      0.0 MB    0  100000000001  100004452328
+  F011.dat   1,056.8 MB   4,468,449          0    248    523.6 MB      0.0 MB    0  110000000001  110004468449
+  F012.dat   1,056.7 MB   4,467,771          0    248    523.7 MB      0.0 MB    0  120000000001  120004467771
+  F013.dat   1,055.5 MB   4,462,849          0    248    523.8 MB      0.0 MB    0  130000000001  130004462849
+  F014.dat   1,052.5 MB   4,450,108          0    248    524.4 MB      0.0 MB    0  140000000001  140004450108
+  F015.dat   1,054.0 MB   4,456,316          0    248    524.1 MB      0.0 MB    0  150000000001  150004456316
+  F016.dat   1,056.8 MB   4,468,078          0    248    523.6 MB      0.0 MB    0  160000000001  160004468078
+  F017.dat   1,056.6 MB   4,467,413          0    248    523.5 MB      0.0 MB    0  170000000001  170004467413
+  F018.dat   1,054.5 MB   4,458,695          0    248    524.1 MB      0.0 MB    0  180000000001  180004458695
+  F019.dat   1,053.0 MB   4,452,375          0    248    524.4 MB      0.0 MB    0  190000000001  190004452375
+  F020.dat   1,054.9 MB   4,460,108          0    248    523.8 MB      0.0 MB    0  200000000001  200004460108
+  TOTAL     21,100.5 MB  89,215,753          0        10,479.1 MB      0.0 MB
+
+Indice (indice.idx, una columna por campo):
+  columna id         entradas=89,215,753 tamano=1,361.3 MB generacion=0
+  columna estacion   entradas=89,215,753 tamano=1,361.3 MB generacion=0
+  columna parametro  entradas=89,215,753 tamano=1,361.3 MB generacion=0
+  columna fecha      entradas=89,215,753 tamano=1,361.3 MB generacion=0
+  columna cuenca     entradas=89,215,753 tamano=1,361.3 MB generacion=0
+   (0 s)
+== BUSCAR por id ==
+BUSCAR id=100000000013: 1 coincidencias en la columna de 89,215,753 entradas (log2 = 26.4), 52 + 28 lecturas del indice, 4,624 us
+  -> F010.dat offset 3,056
+     MEDICION id=100000000013 RJ-01 Chicla 2041-02-08 12:45:00 | Cuenca Alta | pH (116 bytes)
+           valor=7.79 pH nivel=ÓPTIMO metodo="Sonda multiparamétrica en línea"
+           obs="Lectura automática, ronda 1"
+   (0 s)
+== BUSCAR por estacion ==
+BUSCAR estacion=107: 7,289,745 coincidencias en la columna de 89,215,753 entradas (log2 = 26.4), 53 + 28 lecturas del indice, 15,463 us
+  -> F001.dat offset 1,568
+     ESTACION id=10000000007 RJ-07 Chosica 2025-01-01 00:00:00 | Cuenca Media | Ficha de estación (152 bytes)
+           RJ-07 Chosica, Lurigancho-Chosica, 860 msnm (-11.9370, -76.6970): Zona urbana de Chosica, riesgo de huaicos en temporada de lluvias
+  -> F001.dat offset 19,672
+     MEDICION id=10000000080 RJ-07 Chosica 2025-01-01 00:00:00 | Cuenca Media | pH (116 bytes)
+           valor=7.62 pH nivel=ÓPTIMO metodo="Sonda multiparamétrica en línea"
+           obs="Lectura automática, ronda 1"
+  ... (7,289,743 coincidencias mas)
+   (1 s)
+== VERIFICAR ==
+  Catalogo <-> cabeceras: OK
+  Columna id       : 89,215,753 entradas vs 89,215,753 activos -> OK; 200 entradas indice->datos, 0 errores
+  Columna estacion : 89,215,753 entradas vs 89,215,753 activos -> OK; 200 entradas indice->datos, 0 errores
+  Columna parametro: 89,215,753 entradas vs 89,215,753 activos -> OK; 200 entradas indice->datos, 0 errores
+  Columna fecha    : 89,215,753 entradas vs 89,215,753 activos -> OK; 200 entradas indice->datos, 0 errores
+  Columna cuenca   : 89,215,753 entradas vs 89,215,753 activos -> OK; 200 entradas indice->datos, 0 errores
+VERIFICAR: CORRECTO (23,260 referencias comprobadas, 0 errores, 12,285 ms)
+   (12 s)
+== PURGAR estacion 103 (con reindexacion) ==
+PURGAR (eliminacion logica masiva) estacion=103 con 16 hilos
+PURGAR terminado: 7,243,125 registros marcados (1,713.1 MB de ranuras por recuperar con PACK) en 425,285 ms, incluida la reindexacion (244,840 ms)
+   (425 s)
+== VERIFICAR antes de PACK ==
+  Catalogo <-> cabeceras: OK
+  Columna id       : 81,972,628 entradas vs 81,972,628 activos -> OK; 200 entradas indice->datos, 0 errores
+  Columna estacion : 81,972,628 entradas vs 81,972,628 activos -> OK; 200 entradas indice->datos, 0 errores
+  Columna parametro: 81,972,628 entradas vs 81,972,628 activos -> OK; 200 entradas indice->datos, 0 errores
+  Columna fecha    : 81,972,628 entradas vs 81,972,628 activos -> OK; 200 entradas indice->datos, 0 errores
+  Columna cuenca   : 81,972,628 entradas vs 81,972,628 activos -> OK; 200 entradas indice->datos, 0 errores
+VERIFICAR: CORRECTO (21,450 referencias comprobadas, 0 errores, 14,712 ms)
+   (15 s)
+== PACK (con reindexacion) ==
+PACK() con 16 hilos
+PACK terminado: 7,243,125 registros eliminados fisicamente, 1,713.1 MB recuperados (21,100.5 MB -> 19,387.4 MB) en 198,139 ms
+Los registros cambiaron de posicion: se reindexa en paralelo.
+INDEX() con 16 hilos para los tramos de datos y un hilo por indice
+INDEX terminado: 81,972,628 registros x 5 columnas en 241,902 ms (fase 1, 320 tramos: 65,439 ms; fase 2, un hilo por indice: 176,462 ms)
+   (441 s)
+== VERIFICAR despues de PACK ==
+  Catalogo <-> cabeceras: OK
+  Columna id       : 81,972,628 entradas vs 81,972,628 activos -> OK; 200 entradas indice->datos, 0 errores
+  Columna estacion : 81,972,628 entradas vs 81,972,628 activos -> OK; 200 entradas indice->datos, 0 errores
+  Columna parametro: 81,972,628 entradas vs 81,972,628 activos -> OK; 200 entradas indice->datos, 0 errores
+  Columna fecha    : 81,972,628 entradas vs 81,972,628 activos -> OK; 200 entradas indice->datos, 0 errores
+  Columna cuenca   : 81,972,628 entradas vs 81,972,628 activos -> OK; 200 entradas indice->datos, 0 errores
+VERIFICAR: CORRECTO (21,450 referencias comprobadas, 0 errores, 13,443 ms)
+   (14 s)
+RESULTADO: COMPLETADO

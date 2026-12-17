@@ -1,5 +1,5 @@
 AquaData LSDFMS - evidencia de ejecucion remota
-Fecha local : 2026-12-16 18:39:21 -0500
+Fecha local : 2026-12-16 23:31:13 -0500
 Destino     : azureuser@4.155.211.134 (puerto 8080)
 
 == Servidor (datos leidos por SSH) ==
@@ -7,8 +7,8 @@ aquadata-vm
 Linux 7.0.0-1020-azure x86_64
 nucleos: 4
                total        used        free      shared  buff/cache   available
-Mem:           15982         678       13475           3        2135       15304
-/dev/root        29G  3.4G   25G  12% /
+Mem:           15982         681       13406           3        2203       15301
+/dev/root        29G  3.5G   25G  13% /
 openjdk version "17.0.21.1" 2026-11-17
 active
 proveedor/region (metadata de la VM, si el proveedor la expone):
@@ -16,27 +16,27 @@ proveedor/region (metadata de la VM, si el proveedor la expone):
 "storageAccountType":"Premium_LRS"
 "vmSize":"Standard_B4s_v2"
 
-== Servicio (modo dedicado; sin token, solo lectura) ==
-{"ok":true,"aplicacion":"AquaData LSDFMS","hora":"2026-12-16T18:39:30.007417577-05:00"}
-entorno: {"host":"aquadata-vm","nucleos":4,"nucleosFisicos":2,"cpu":"Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz","java":"17.0.21.1","so":"Linux 7.0.0-1020-azure","arquitectura":"amd64","memoriaMaxMB":11192,"memoriaUsadaMB":13,"despliegue":"Azure for Students, westus2, Standard_B4s_v2 (4 vCPU, 16 GB)"}
+== Servicio (modo dedicado; lecturas publicas sin token) ==
+{"ok":true,"aplicacion":"AquaData LSDFMS","hora":"2026-12-16T23:31:23.927977606-05:00"}
+entorno: {"host":"aquadata-vm","nucleos":4,"maxHilos":16,"nucleosFisicos":2,"cpu":"Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz","java":"17.0.21.1","so":"Linux 7.0.0-1020-azure","arquitectura":"amd64","memoriaMaxMB":11192,"memoriaUsadaMB":14,"despliegue":"Azure for Students, westus2, Standard_B4s_v2 (4 vCPU, 16 GB)"}
 == Operaciones ejecutadas en el servidor ==
   GENERAR COMPLETADO "GENERAR: 8 archivos, 2,236,710 registros, 529.0 MB"
-  INDEX COMPLETADO "INDEX: 2,236,710 registros × 5 columnas en 2,644 ms (fase 1: 585 ms en 16 tramos; fase 2: 2,058 ms con un hilo por índice)"
-  PURGAR COMPLETADO "PURGAR estacion=103: 181,564 registros marcados (42.9 MB de ranuras por recuperar con PACK)"
-  PACK COMPLETADO "PACK: 181,564 registros eliminados físicamente, 42.9 MB recuperados en 2,950 ms; reindexación en 1,880 ms"
-  VERIFICAR COMPLETADO "VERIFICAR: repositorio consistente, 21,525 referencias comprobadas en 262 ms"
+  INDEX COMPLETADO "INDEX: 2,236,710 registros × 5 columnas en 2,438 ms (fase 1: 559 ms en 16 tramos; fase 2: 1,878 ms con un hilo por índice)"
+  PURGAR COMPLETADO "PURGAR estacion=103: 181,564 registros marcados (42.9 MB de ranuras por recuperar con PACK); índice reconstruido sin ellos en 2,574 ms"
+  PACK COMPLETADO "PACK: 181,564 registros eliminados físicamente, 42.9 MB recuperados en 3,939 ms; reindexación en 2,256 ms"
+  VERIFICAR COMPLETADO "VERIFICAR: repositorio consistente, 21,525 referencias comprobadas en 258 ms"
 Benchmark en el servidor (1 hilo vs N, mismo repositorio):
   BENCHMARK COMPLETADO "BENCHMARK 1,2,4 hilos: indice paralelo identico al serial"
-repositorio: {"ruta":"/var/lib/aquadata/datos","existe":true,"ultimaOperacion":"INDEX (4 hilos)","actualizado":"2026-12-16 18:39:55","archivos":8,"registrosTotales":2055146,"registrosActivos":2055146,"eliminadosLogicos":0,"tamanoDatos":509676848,"bytesRelleno":253728804,"bytesEliminados":0,"anchoRanura":248,"tamanoIndice":164411712,"generacionDatos":8,"indiceVigente":true}
+repositorio: {"ruta":"/var/lib/aquadata/datos","existe":true,"ultimaOperacion":"INDEX (4 hilos)","actualizado":"2026-12-16 23:31:56","archivos":8,"registrosTotales":2055146,"registrosActivos":2055146,"eliminadosLogicos":0,"tamanoDatos":509676848,"bytesRelleno":253728804,"bytesEliminados":0,"anchoRanura":248,"tamanoIndice":164411712,"generacionDatos":8,"indiceVigente":true,"problemaIndice":null}
 == E2E completa en el servidor ==
 codigo de salida: 0
 == Benchmark con los datos en el disco de la VM (contraste) ==
   HILOS  |   INDEX ms  SPEEDUP EFICIENCIA |    PACK ms  SPEEDUP EFICIENCIA | INDICE = SERIAL
-  1      |      2,029     1.00       100% |     16,781     1.00       100% | SI
-  2      |      2,038     1.00        50% |     16,951     0.99        49% | SI
-  4      |      2,066     0.98        25% |      3,231     5.19       130% | SI
+  1      |      1,830     1.00       100% |      2,940     1.00       100% | SI
+  2      |      1,829     1.00        50% |      2,947     1.00        50% | SI
+  4      |      1,850     0.99        25% |      2,927     1.00        25% | SI
   Equivalencia serial/paralelo del indice: CORRECTA
 == Repositorio de trabajo restaurado ==
   GENERAR COMPLETADO "GENERAR: 8 archivos, 2,236,710 registros, 529.0 MB"
-  INDEX COMPLETADO "INDEX: 2,236,710 registros × 5 columnas en 2,028 ms (fase 1: 447 ms en 16 tramos; fase 2: 1,580 ms con un hilo por índice)"
+  INDEX COMPLETADO "INDEX: 2,236,710 registros × 5 columnas en 2,019 ms (fase 1: 430 ms en 16 tramos; fase 2: 1,588 ms con un hilo por índice)"
 RESULTADO: PASS (0 comprobaciones fallidas)
