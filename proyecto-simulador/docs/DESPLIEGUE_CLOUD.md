@@ -19,7 +19,7 @@ Todo el cómputo paralelo ocurre dentro de la VM. No es un clúster multinodo: l
 
 ## Configuración por entorno
 
-No hay rutas, IPs ni puertos fijos en el código. El servidor lee:
+Las rutas, la interfaz de red y el puerto se configuran por entorno; el código solo trae valores por defecto para uso local (los de la tabla). El servidor lee:
 
 | Variable | Uso | Por defecto |
 |---|---|---|
@@ -28,7 +28,9 @@ No hay rutas, IPs ni puertos fijos en el código. El servidor lee:
 | `AQUADATA_HOST` | interfaz de red | `127.0.0.1` |
 | `AQUADATA_PORT` | puerto | `8080` |
 | `AQUADATA_WEB` | carpeta de la interfaz | `web` |
-| `AQUADATA_TOKEN` | token de operaciones; obligatorio si `AQUADATA_HOST` no es loopback | — |
+| `AQUADATA_TOKEN` | token de operaciones, al menos 16 caracteres `[A-Za-z0-9_-]`; obligatorio si `AQUADATA_HOST` no es loopback | — |
+| `AQUADATA_HOSTS` | nombres o IP (separados por comas) aceptados en la cabecera `Host` además de loopback; sin él, desde la red solo se reciben 421 | — |
+| `AQUADATA_BENCH_DIR` | carpeta donde el benchmark de la API copia el repositorio (subcarpeta `copia-benchmark`); no puede coincidir con los datos, los resultados ni la interfaz | — (mide sobre los datos) |
 | `AQUADATA_ENTORNO` | texto del entorno que muestra la interfaz (proveedor, región, tamaño) | `local (AQUADATA_ENTORNO no definido)` |
 
 Plantilla: `deploy/aquadata.env.ejemplo` (el archivo real vive en `/etc/aquadata.env` del servidor, permisos 600, y no se versiona).
@@ -42,7 +44,9 @@ cd proyecto-simulador
 AQUADATA_ENTORNO="<proveedor>, <region>, <vCPU> vCPU" deploy/desplegar.sh instalar usuario@IP_DE_LA_VM ~/.ssh/clave
 ```
 
-El script compila con `--release 17`, instala `openjdk-17-jre-headless` si falta, crea el usuario de sistema `aquadata`, copia `out/` y `web/` a `/opt/aquadata`, crea `/etc/aquadata.env` (genera un token aleatorio si no se pasa `AQUADATA_TOKEN`), instala `deploy/aquadata.service`, abre el puerto en `ufw` si está activo y espera a que `/health` responda.
+El script valida `AQUADATA_TOKEN` si se pasa, compila con `--release 17`, instala `openjdk-17-jre-headless`, `curl` y `python3` si falta alguno, crea el usuario de sistema `aquadata`, copia `out/` y `web/` a `/opt/aquadata`, crea `/etc/aquadata.env` con `umask 077` (genera un token aleatorio si no se pasa uno, y se niega a seguir si el token guardado no cumple el formato), escribe `AQUADATA_HOSTS` con el host SSH (o el valor de `AQUADATA_HOSTS`), instala `deploy/aquadata.service`, abre el puerto en `ufw` si está activo y espera a que `/health` responda.
+
+La unidad systemd corre como el usuario `aquadata` con `NoNewPrivileges`, `ProtectSystem=strict` (solo puede escribir en `/var/lib/aquadata` y en `/dev/shm`), `ProtectHome`, `PrivateTmp` y las protecciones de kernel y cgroups.
 
 ### Modo compartido
 
@@ -62,13 +66,17 @@ docker run -d --name aquadata -p 8080:8080 -v aquadata:/data -e AQUADATA_TOKEN=<
   -e AQUADATA_ENTORNO="<proveedor>, <region>" aquadata-lsdfms
 ```
 
-Verificado localmente (Docker Desktop, Linux 6.18 en WSL2): sin token el contenedor se niega a arrancar; con token `/health` responde, un POST sin token devuelve 401, `generar` + `index` completan, y la E2E completa dentro del contenedor da PASS (`resultados/contenedor/e2e_aquadata_contenedor.txt`).
+La imagen corre con el usuario sin privilegios `aquadata` (dueño solo de `/data`) y declara un `HEALTHCHECK` que consulta `/health` por `/dev/tcp` (la imagen no trae curl). Para entrar con un nombre distinto de `localhost`, añadir `-e AQUADATA_HOSTS=<nombre o IP>`.
+
+Verificado localmente con Docker Desktop (Docker 29.9.2) sobre el commit de estas correcciones: el contenedor corre como `uid=999(aquadata)`, el estado de salud pasa a `healthy`, `/health` responde 200 y un `Host` ajeno recibe 421. La E2E completa dentro del contenedor da PASS (`resultados/contenedor/e2e_aquadata_contenedor.txt`).
 
 ## Evidencia de ejecución remota
 
 ```bash
-deploy/desplegar.sh evidencia usuario@IP_DE_LA_VM ~/.ssh/clave
+EVIDENCIA_CONFIRMADA=si deploy/desplegar.sh evidencia usuario@IP_DE_LA_VM ~/.ssh/clave
 ```
+
+La evidencia regenera, purga y compacta el repositorio del servidor (al final restaura uno completo). Por eso pide confirmación en una terminal interactiva y, sin terminal, exige `EVIDENCIA_CONFIRMADA=si`.
 
 Genera en `resultados/cloud/`:
 
@@ -76,8 +84,8 @@ Genera en `resultados/cloud/`:
 - `e2e_aquadata_cloud.txt`: la E2E completa ejecutada en la VM (encabezado con el host y el sistema operativo remotos);
 - `historial_cloud.jsonl`: historial de operaciones del servidor;
 - `benchmark_cloud.csv`: benchmark lanzado por la API; en modo dedicado corre sobre una copia en `/dev/shm/aquadata-bench` (variable `AQUADATA_BENCH_DIR` que el instalador escribe en `/etc/aquadata.env`), con la columna `almacenamiento` = `tmpfs`;
-- `benchmark_cloud_disco.csv`: el mismo benchmark por línea de comandos con los datos en el disco de la VM, como contraste;
-- `sha256.txt`: sumas de verificación de los artefactos.
+- `benchmark_cloud_disco.csv`: benchmark por línea de comandos sobre una copia en el disco de la VM del mismo repositorio (después de PACK) que usó el benchmark en tmpfs, como contraste. Las dos corridas parten de los mismos datos, así que el SHA-256 del índice debe coincidir; la diferencia es solo dónde están los archivos. La carpeta y el CSV temporales se crean con `mktemp` y se borran al salir aunque algo falle;
+- `sha256.txt`: sumas de verificación de los artefactos (con `nullglob`, así que en modo compartido, sin CSV, ya no aborta).
 
 ## Operación, logs y recuperación
 
@@ -85,7 +93,7 @@ Genera en `resultados/cloud/`:
 - Persistencia: `/var/lib/aquadata/datos` (datos, índice, metadata) y `/var/lib/aquadata/resultados`.
 - Reinicio: `sudo systemctl restart aquadata`. Al arrancar se ejecuta `Recuperador`: si un PACK quedó cortado después del journal, se completa; si fue antes, se borran los temporales y los originales siguen válidos; si `metadata.cat` falta o no coincide, se reconstruye desde las cabeceras.
 - Token: `sudo cat /etc/aquadata.env`; la interfaz lo pide la primera vez que se lanza una operación y lo guarda en la sesión del navegador.
-- El servicio habla HTTP sin cifrar. Las consultas son de solo lectura, pero el token de operaciones no debería viajar así por internet: para lanzar operaciones desde la interfaz conviene abrirla por un túnel SSH (`ssh -L 8080:127.0.0.1:8080 usuario@IP` y luego `http://127.0.0.1:8080`) o poner un proxy TLS delante. El script de evidencia ya no envía el token por la red: `deploy/operacion.sh` se instala en la VM y lanza cada operación contra 127.0.0.1 leyendo el token de `/etc/aquadata.env`; el token inicial viaja por la entrada estándar de SSH y el archivo se crea con `umask 077`.
+- El servicio habla HTTP sin cifrar. Las consultas son de solo lectura, pero el token de operaciones no debería viajar así por internet: para lanzar operaciones desde la interfaz conviene abrirla por un túnel SSH (`ssh -L 8080:127.0.0.1:8080 usuario@IP` y luego `http://127.0.0.1:8080`) o poner un proxy TLS delante. El script de evidencia no envía el token por la red: `deploy/operacion.sh` se instala en la VM y lanza cada operación contra 127.0.0.1. Lee solo `AQUADATA_PORT` y `AQUADATA_TOKEN` de `/etc/aquadata.env` (no lo ejecuta con `source`), valida su formato y pasa la cabecera a curl por su configuración en stdin, no como argumento visible en `ps`; el estado de la operación se lee con un parser JSON real (Python). El token inicial viaja por la entrada estándar de SSH.
 
 ## Estado
 
@@ -115,6 +123,6 @@ AQUADATA_ENTORNO="Azure for Students, westus2, Standard_B4s_v2 (4 vCPU, 16 GB)" 
 deploy/desplegar.sh evidencia azureuser@4.155.211.134 ~/.ssh/aquadata_azure
 ```
 
-Resultado en `resultados/cloud/`: operaciones INDEX, purga, PACK, verificación y benchmark completadas en la VM; E2E completa en la VM en PASS; benchmark sobre la copia en tmpfs (INDEX 2,10× y PACK 2,04× con 4 hilos sobre 2 núcleos físicos) y en disco, donde la escritura sincronizada lo deja en 1,0× para INDEX; historial del servidor y `sha256.txt`. Interfaz pública: `http://4.155.211.134:8080` (capturas `resultados/capturas/06_cloud_inicio_azure.jpg` y `07_cloud_configuracion_azure.jpg`).
+Resultado en `resultados/cloud/`: operaciones INDEX, purga, PACK, verificación y benchmark completadas en la VM; E2E completa en la VM en PASS; benchmark sobre la copia en tmpfs (INDEX 1,96× con 2 hilos y 1,99× con 4, PACK 2,05× con 4, sobre 2 núcleos físicos) y sobre una copia del mismo repositorio en disco, donde la escritura sincronizada lo deja en 1,0×; ambos con el mismo SHA-256 de índice. `historial_cloud.jsonl` es el historial acumulado del servidor desde la primera instalación, no solo la última corrida. Las sumas de `sha256.txt` verifican. Interfaz pública: `http://4.155.211.134:8080` (capturas `resultados/capturas/06_cloud_inicio_azure.jpg` y `07_cloud_configuracion_azure.jpg`).
 
 Costo y limpieza: la VM consume créditos mientras está encendida. Para pausarla sin perder los datos se usa `az vm deallocate -g aquadata -n aquadata-vm` (y `az vm start` para volver a encenderla; la IP pública Standard se conserva). Después de la entrega se borra todo con `az group delete -n aquadata`.

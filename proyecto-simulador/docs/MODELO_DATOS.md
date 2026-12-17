@@ -148,21 +148,24 @@ Binario con magic `LSMD`, versión 2: fecha, última operación, esquema (regist
 
 ## 7. Borrado lógico y `PACK()`
 
-- **Borrado lógico:** la marca del registro pasa de 0 a 1 en su ranura; la cabecera del archivo suma el registro a `eliminados`. Las consultas leen el registro apuntado y omiten los marcados.
+- **Borrado lógico:** la marca del registro pasa de 0 a 1 en su ranura y se hace `fsync`; después la cabecera del archivo suma el registro a `eliminados` (otro `fsync`) y se actualiza el catálogo. Al terminar, purgar y eliminar reconstruyen el índice: las posiciones no cambian (eso lo hace PACK), solo desaparecen las entradas de los registros marcados.
+- **Contrato del índice:** `indice.idx` contiene solo registros activos. Como no existe inserción, un índice cuyo número de entradas no coincide con los activos del catálogo refleja eliminaciones posteriores al último INDEX y se considera no vigente (`Indice.abrir` lo rechaza y el estado lo informa). Así `verificar`, `buscar`, el servidor de consultas y la API dan el mismo resultado antes y después de PACK.
+- **Purga cortada:** si el proceso muere entre el volcado de marcas y la cabecera, `recuperar` recuenta las marcas reales de cada archivo, corrige la cabecera, reconstruye el catálogo y retira el índice desfasado; después hay que ejecutar INDEX.
 - **Criterios de purga** (`Eliminador`, un hilo por archivo): `parametro=P`, `estacion=E`, `nivel=N`, `antes=fecha`. Nunca se purgan las fichas ESTACION.
 - **PACK transaccional:**
   1. Fase A paralela (un hilo por archivo): copia solo las ranuras activas a `Fnnn.dat.tmp`, cabecera con generación + 1, `fsync`, y valida el temporal (cabecera, tamaño, generación, conteos leídos = declarados).
   2. Punto de confirmación: `pack.journal` con cada archivo y la generación esperada.
   3. Commit: reemplazo atómico de cada original por su temporal.
   4. Final: borrar el índice obsoleto, actualizar metadata y borrar el journal; el coordinador reconstruye el índice con INDEX().
-- **Recuperación:** con journal se completan los reemplazos pendientes (roll-forward); sin journal se borran los temporales huérfanos y los originales siguen valiendo. Un PACK nuevo se niega mientras exista un journal.
+- **Recuperación:** con journal se completan los reemplazos pendientes (roll-forward); sin journal se borran los temporales huérfanos y los originales siguen valiendo. Un PACK nuevo se niega mientras exista un journal. En ambos casos se recuentan las marcas (ver purga cortada) y un registro corrupto hace fallar la recuperación en vez de declarar el repositorio coherente.
+- **Bloqueo entre procesos:** `.lsdfms.lock` en la carpeta de datos, tomado con `FileLock` por el servidor web (toda su vida) y por las operaciones de escritura de la consola.
 - **Fallos inyectables:** `pack --fallo pre` y `pack --fallo mid` terminan la JVM con `Runtime.halt(3)` en el punto indicado; la E2E los ejecuta en una JVM hija.
 
 ## 8. Validación
 
-- Registro: longitud en `[38, W]`, tipo 1–3, marca 0–1, cuenca 1–3, parámetro 0 solo para ESTACION y 1–11 para el resto.
+- Registro: longitud en `[38, W]`, tipo 1–3, marca 0–1, cuenca 1–3, parámetro 0 solo para ESTACION y 1–11 para el resto, estación entre las 12 del catálogo, y cada cadena de longitud variable (2 bytes de longitud + UTF-8) dentro de la longitud declarada del registro.
 - Referencias: archivo existente, offset dentro de los datos y alineado a ranura, registro válido.
-- `Verificador`: catálogo = cabeceras y tamaños; cada columna con tantas entradas como activos; muestra datos → índice en las 5 columnas por búsqueda binaria compuesta `(clave, ubicación)`; muestra índice → datos con clave correcta, registro activo y claves ordenadas.
+- `Verificador`: catálogo = cabeceras y tamaños; índice vigente (si no, falla con el motivo); cada columna con tantas entradas como activos; muestra datos → índice en las 5 columnas por búsqueda binaria compuesta `(clave, ubicación)`; muestra índice → datos con clave correcta, registro activo y claves ordenadas.
 
 ## 9. Migración desde v1
 
