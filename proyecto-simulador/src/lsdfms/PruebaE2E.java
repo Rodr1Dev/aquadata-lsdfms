@@ -135,6 +135,15 @@ final class PruebaE2E {
                 hilos, par.tramos, (double) serial.msTotal / Math.max(1, par.msTotal));
         dato("SHA-256 indice", "%s", hashParalelo);
         comprobar(hashSerial.equals(hashParalelo), "indice paralelo identico al serial");
+        int vias = Indexador.maxVias;
+        Indexador.maxVias = 2; // fuerza la fusion por niveles que en produccion solo aparece con varios GB
+        try {
+            Indexador.construir(dir, hilos, false);
+        } finally {
+            Indexador.maxVias = vias;
+        }
+        comprobar(hashSerial.equals(Benchmark.sha256(Metadata.rutaIndice(dir))),
+                "fusion por niveles (2 runs abiertos por hilo) produce el mismo indice");
         comprobar(par.activos == inicial.activos, "5 columnas de %,d entradas", par.activos);
         compararConteos(dir, inicial, rangoDesde, rangoHasta);
         comprobar(consultasPorId(dir, cat),

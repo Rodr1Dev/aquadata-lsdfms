@@ -38,6 +38,13 @@ final class Indexador {
 
     static final String DIR_RUNS = "tmp_runs";
     static final int RANURAS_POR_TAREA = 1 << 18;   // 262,144 ranuras (~62 MB de datos) por tarea
+    /**
+     * Maximo de runs abiertos a la vez por hilo de fase 2. Con mas runs (repositorios de varios GB) se fusiona
+     * por niveles: grupos de maxVias pasan a un run intermedio hasta que quedan maxVias o menos. Asi cada hilo
+     * abre como mucho maxVias descriptores en lugar de uno por tramo. Solo la E2E lo baja para forzar varias
+     * pasadas en un repositorio chico.
+     */
+    static int maxVias = 64;
 
     static final class Resultado {
         long activos;
@@ -115,7 +122,8 @@ final class Indexador {
             nombres.add("indice-" + Formato.CAMPOS[c]);
             fase2.add(() -> {
                 long ti = System.nanoTime();
-                escritas[campo] = fusionar(propios, destino, inicio);
+                List<Path> finales = reducir(propios, tmp, Formato.CAMPOS[campo]);
+                escritas[campo] = fusionar(finales, destino, inicio, false);
                 if (detalle) {
                     Consola.hilo("INDEX fase 2  columna %-9s: fusion de %d runs -> %,d entradas, %,d ms",
                             Formato.CAMPOS[campo], propios.size(), escritas[campo],
@@ -242,7 +250,27 @@ final class Indexador {
      * hk/hv = clave y ubicacion de la cabeza de cada run, hs = de que run viene.
      * Escribe la columna a partir de 'inicio' dentro del archivo de indice.
      */
-    private static long fusionar(List<Path> rutas, Path destino, long inicio) throws IOException {
+    /** Fusiona por niveles hasta que quedan maxVias runs o menos; borra los runs ya fusionados. */
+    private static List<Path> reducir(List<Path> runs, Path tmp, String campo) throws IOException {
+        for (int nivel = 0; runs.size() > maxVias; nivel++) {
+            List<Path> siguiente = new ArrayList<>();
+            for (int g = 0; g < runs.size(); g += maxVias) {
+                List<Path> grupo = runs.subList(g, Math.min(runs.size(), g + maxVias));
+                if (grupo.size() == 1) {
+                    siguiente.add(grupo.get(0));
+                    continue;
+                }
+                Path intermedio = tmp.resolve(String.format("%s_n%d_g%05d.run", campo, nivel, g / maxVias));
+                fusionar(grupo, intermedio, 0, true);
+                for (Path p : grupo) Files.delete(p);
+                siguiente.add(intermedio);
+            }
+            runs = siguiente;
+        }
+        return runs;
+    }
+
+    private static long fusionar(List<Path> rutas, Path destino, long inicio, boolean vaciar) throws IOException {
         int k = rutas.size();
         // buffer por run: hasta 64 KB, sin pasar de ~32 MB en total por hilo
         int tamBuffer = Math.max(4096, Math.min(1 << 16, (32 << 20) / Math.max(1, k))) & ~(Formato.TAM_ENTRADA - 1);
@@ -251,7 +279,7 @@ final class Indexador {
         int[] hs = new int[k];
         int tam = 0;
         long entradas = 0;
-        try (EscritorBloques out = new EscritorBloques(destino, inicio, false)) {
+        try (EscritorBloques out = new EscritorBloques(destino, inicio, vaciar)) {
             for (int i = 0; i < k; i++) {
                 lectores[i] = new LectorRun(rutas.get(i), tamBuffer);
                 if (!lectores[i].siguiente()) continue;
